@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "DrumEvent": {
+      "description": "Single detected drum onset event (Stage C output).",
+      "properties": {
+        "time_sec": {
+          "description": "Onset timestamp in seconds.",
+          "minimum": 0.0,
+          "title": "Time Sec",
+          "type": "number"
+        },
+        "instrument": {
+          "$ref": "#/$defs/DrumInstrument"
+        },
+        "velocity": {
+          "description": "MIDI-style velocity (0-127).",
+          "maximum": 127,
+          "minimum": 0,
+          "title": "Velocity",
+          "type": "integer"
+        },
+        "confidence": {
+          "description": "Model confidence (0.0-1.0).",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        }
+      },
+      "required": [
+        "time_sec",
+        "instrument",
+        "velocity",
+        "confidence"
+      ],
+      "title": "DrumEvent",
+      "type": "object"
+    },
+    "DrumInstrument": {
+      "description": "Canonical 10-class drum kit enumeration.",
+      "enum": [
+        "kick",
+        "snare",
+        "hihat_closed",
+        "hihat_open",
+        "hihat_pedal",
+        "tom_high",
+        "tom_low",
+        "tom_floor",
+        "crash",
+        "ride"
+      ],
+      "title": "DrumInstrument",
+      "type": "string"
+    }
+  },
+  "description": "Container for Stage C transcription output.",
+  "properties": {
+    "version": {
+      "default": "1.0",
+      "title": "Version",
+      "type": "string"
+    },
+    "model_name": {
+      "description": "Identifier of the transcription model used.",
+      "title": "Model Name",
+      "type": "string"
+    },
+    "duration_sec": {
+      "minimum": 0.0,
+      "title": "Duration Sec",
+      "type": "number"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/DrumEvent"
+      },
+      "title": "Events",
+      "type": "array"
+    }
+  },
+  "required": [
+    "model_name",
+    "duration_sec"
+  ],
+  "title": "DrumEventList",
+  "type": "object"
+}

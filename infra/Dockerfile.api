@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+FROM python:3.11-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DSM_CONFIG=/app/config/default.yaml
+
+WORKDIR /app
+
+# Install system dependencies: LilyPond (for rerender/engraving), ffmpeg, libsndfile1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    lilypond \
+    ffmpeg \
+    libsndfile1 \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies for API & Stage D engraving
+COPY infra/requirements-api.txt /app/infra/requirements-api.txt
+RUN pip install --upgrade pip && \
+    pip install -r /app/infra/requirements-api.txt
+
+# Copy application code and configuration
+COPY contracts/ /app/contracts/
+COPY config/ /app/config/
+COPY src/ /app/src/
+
+RUN mkdir -p /app/data/jobs
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://localhost:8000/health || exit 1
+
+CMD ["uvicorn", "src.backend.app:app", "--host", "0.0.0.0", "--port", "8000"]

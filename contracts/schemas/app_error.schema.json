@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "Standardized application error codes.",
+      "enum": [
+        "INVALID_AUDIO_FORMAT",
+        "AUDIO_TOO_LONG",
+        "FILE_TOO_LARGE",
+        "VALIDATION_ERROR",
+        "JOB_NOT_FOUND",
+        "ARTIFACT_NOT_READY",
+        "SEPARATION_FAILED",
+        "BEAT_TRACKING_FAILED",
+        "TRANSCRIPTION_FAILED",
+        "ENGRAVING_FAILED",
+        "INTERNAL_ERROR"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    }
+  },
+  "description": "Structured error payload shared across pipeline and HTTP API.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "message": {
+      "title": "Message",
+      "type": "string"
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Detail"
+    },
+    "hint": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Hint"
+    },
+    "retryable": {
+      "default": false,
+      "title": "Retryable",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "AppError",
+  "type": "object"
+}

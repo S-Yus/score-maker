@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "TimeSignature": {
+      "description": "Supported time signatures.",
+      "enum": [
+        "4/4",
+        "3/4",
+        "6/8"
+      ],
+      "title": "TimeSignature",
+      "type": "string"
+    }
+  },
+  "description": "Estimated or overridden tempo and beat grid (Stage B output).",
+  "properties": {
+    "version": {
+      "default": "1.0",
+      "title": "Version",
+      "type": "string"
+    },
+    "bpm": {
+      "description": "Primary tempo in BPM.",
+      "exclusiveMinimum": 20.0,
+      "maximum": 300.0,
+      "title": "Bpm",
+      "type": "number"
+    },
+    "time_signature": {
+      "$ref": "#/$defs/TimeSignature",
+      "default": "4/4"
+    },
+    "downbeats_sec": {
+      "description": "Timestamps of measure downbeats in seconds.",
+      "items": {
+        "type": "number"
+      },
+      "title": "Downbeats Sec",
+      "type": "array"
+    },
+    "beats_sec": {
+      "description": "Timestamps of all beats in seconds.",
+      "items": {
+        "type": "number"
+      },
+      "title": "Beats Sec",
+      "type": "array"
+    },
+    "is_bpm_overridden": {
+      "default": false,
+      "title": "Is Bpm Overridden",
+      "type": "boolean"
+    },
+    "is_time_signature_overridden": {
+      "default": false,
+      "title": "Is Time Signature Overridden",
+      "type": "boolean"
+    },
+    "tracker_name": {
+      "default": "unknown",
+      "description": "Beat tracker backend used.",
+      "title": "Tracker Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "bpm"
+  ],
+  "title": "BeatGrid",
+  "type": "object"
+}

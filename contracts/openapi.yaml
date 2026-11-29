@@ -1,0 +1,245 @@
+openapi: 3.1.0
+info:
+  title: Drum Score Maker API
+  version: 1.0.0
+  description: Upload band audio (MP3/WAV/FLAC up to 6 min), separate & transcribe drums, and export PDF/MIDI/MusicXML.
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  queue_backend:
+                    type: string
+                  gpu_available:
+                    type: boolean
+
+  /jobs:
+    post:
+      summary: Upload audio and start drum transcription job
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                bpm:
+                  type: number
+                  minimum: 20
+                  maximum: 300
+                time_signature:
+                  type: string
+                  enum: ["4/4", "3/4", "6/8"]
+                quantize_resolution:
+                  type: string
+                  enum: ["16th", "mixed_16th_triplet", "8th", "triplet_8"]
+                use_repeat_bars:
+                  type: boolean
+      responses:
+        "202":
+          description: Job accepted and queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobState"
+        "400":
+          description: Invalid audio format, duration > 6 min, or validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppError"
+
+  /jobs/{job_id}:
+    get:
+      summary: Get job status, progress, and detected metadata
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobState"
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppError"
+
+  /jobs/{job_id}/score.pdf:
+    get:
+      summary: Download engraved drum score PDF
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: PDF binary
+          content:
+            application/pdf: {}
+        "404":
+          description: Job not found
+        "409":
+          description: Score not ready yet
+
+  /jobs/{job_id}/score.mid:
+    get:
+      summary: Download quantized MIDI file
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: MIDI binary
+          content:
+            audio/midi: {}
+
+  /jobs/{job_id}/score.musicxml:
+    get:
+      summary: Download quantized MusicXML file
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: MusicXML document
+          content:
+            application/vnd.recordare.musicxml+xml: {}
+
+  /jobs/{job_id}/rerender:
+    post:
+      summary: Re-quantize and re-engrave using cached separation and transcription results
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RerenderRequest"
+      responses:
+        "202":
+          description: Rerender accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobState"
+        "404":
+          description: Job not found
+        "409":
+          description: Base transcription not completed yet
+
+components:
+  schemas:
+    AppError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        detail:
+          type: string
+          nullable: true
+        hint:
+          type: string
+          nullable: true
+        retryable:
+          type: boolean
+    RerenderRequest:
+      type: object
+      properties:
+        bpm:
+          type: number
+          nullable: true
+        time_signature:
+          type: string
+          enum: ["4/4", "3/4", "6/8"]
+          nullable: true
+        quantize_resolution:
+          type: string
+          enum: ["16th", "mixed_16th_triplet", "8th", "triplet_8"]
+          nullable: true
+        use_repeat_bars:
+          type: boolean
+          nullable: true
+    JobState:
+      type: object
+      required: [job_id, status, progress_pct, created_at, updated_at]
+      properties:
+        job_id:
+          type: string
+        status:
+          type: string
+          enum: [queued, separating, transcribing, engraving, done, failed]
+        progress_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        stage_message:
+          type: string
+        filename:
+          type: string
+        duration_sec:
+          type: number
+          nullable: true
+        detected_bpm:
+          type: number
+          nullable: true
+        detected_time_signature:
+          type: string
+          nullable: true
+        applied_bpm:
+          type: number
+          nullable: true
+        applied_time_signature:
+          type: string
+          nullable: true
+        quantize_resolution:
+          type: string
+        use_repeat_bars:
+          type: boolean
+        error:
+          $ref: "#/components/schemas/AppError"
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time

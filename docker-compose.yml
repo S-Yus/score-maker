@@ -1,0 +1,83 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: dsm-redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.api
+    container_name: dsm-api
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      DSM_CONFIG: /app/config/default.yaml
+      DSM_REDIS_URL: ${DSM_REDIS_URL:-redis://redis:6379/0}
+      DSM_JOBS_DIR: /app/data/jobs
+      DSM_CORS_ORIGINS: ${DSM_CORS_ORIGINS:-http://localhost:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./data/jobs:/app/data/jobs
+      - ./config/default.yaml:/app/config/default.yaml:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  worker:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.worker
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+    container_name: dsm-worker
+    restart: unless-stopped
+    environment:
+      DSM_CONFIG: /app/config/default.yaml
+      DSM_REDIS_URL: ${DSM_REDIS_URL:-redis://redis:6379/0}
+      DSM_JOBS_DIR: /app/data/jobs
+      DSM_DEVICE: ${DSM_DEVICE:-auto}
+      TORCH_HOME: /app/data/models
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./data/jobs:/app/data/jobs
+      - ./data/models:/app/data/models
+      - ./config/default.yaml:/app/config/default.yaml:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: infra/Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    container_name: dsm-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  redis_data:

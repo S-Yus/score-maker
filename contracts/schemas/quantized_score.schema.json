@@ -1,0 +1,191 @@
+{
+  "$defs": {
+    "Articulation": {
+      "description": "Note articulation / modifier.",
+      "enum": [
+        "normal",
+        "ghost",
+        "accent",
+        "open",
+        "closed"
+      ],
+      "title": "Articulation",
+      "type": "string"
+    },
+    "DrumInstrument": {
+      "description": "Canonical 10-class drum kit enumeration.",
+      "enum": [
+        "kick",
+        "snare",
+        "hihat_closed",
+        "hihat_open",
+        "hihat_pedal",
+        "tom_high",
+        "tom_low",
+        "tom_floor",
+        "crash",
+        "ride"
+      ],
+      "title": "DrumInstrument",
+      "type": "string"
+    },
+    "QuantizeResolution": {
+      "description": "Quantization grid modes.",
+      "enum": [
+        "16th",
+        "mixed_16th_triplet",
+        "8th",
+        "triplet_8"
+      ],
+      "title": "QuantizeResolution",
+      "type": "string"
+    },
+    "QuantizedMeasure": {
+      "description": "One bar/measure of quantized drum notes.",
+      "properties": {
+        "measure_number": {
+          "minimum": 1,
+          "title": "Measure Number",
+          "type": "integer"
+        },
+        "bpm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional local tempo if tempo changes mid-song.",
+          "title": "Bpm"
+        },
+        "time_signature": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeSignature"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional local time signature override."
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/QuantizedNote"
+          },
+          "title": "Notes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "measure_number"
+      ],
+      "title": "QuantizedMeasure",
+      "type": "object"
+    },
+    "QuantizedNote": {
+      "description": "Single quantized drum note inside a measure.",
+      "properties": {
+        "position_16th": {
+          "description": "Beat-relative position in 16th-note units from the start of the measure. In 4/4: 0.0..16.0 (integers for 16ths, e.g. 1.3333 / 2.6667 for 8th triplets).",
+          "minimum": 0.0,
+          "title": "Position 16Th",
+          "type": "number"
+        },
+        "instrument": {
+          "$ref": "#/$defs/DrumInstrument"
+        },
+        "articulation": {
+          "$ref": "#/$defs/Articulation",
+          "default": "normal"
+        },
+        "is_ghost": {
+          "default": false,
+          "title": "Is Ghost",
+          "type": "boolean"
+        },
+        "velocity": {
+          "default": 96,
+          "maximum": 127,
+          "minimum": 0,
+          "title": "Velocity",
+          "type": "integer"
+        },
+        "tuplet": {
+          "default": "none",
+          "enum": [
+            "none",
+            "triplet_8",
+            "triplet_16"
+          ],
+          "title": "Tuplet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "position_16th",
+        "instrument"
+      ],
+      "title": "QuantizedNote",
+      "type": "object"
+    },
+    "TimeSignature": {
+      "description": "Supported time signatures.",
+      "enum": [
+        "4/4",
+        "3/4",
+        "6/8"
+      ],
+      "title": "TimeSignature",
+      "type": "string"
+    }
+  },
+  "description": "Complete quantized score ready for engraving (Stage D1 output).",
+  "properties": {
+    "version": {
+      "default": "1.0",
+      "title": "Version",
+      "type": "string"
+    },
+    "title": {
+      "default": "Drum Score",
+      "title": "Title",
+      "type": "string"
+    },
+    "bpm": {
+      "exclusiveMinimum": 20.0,
+      "maximum": 300.0,
+      "title": "Bpm",
+      "type": "number"
+    },
+    "time_signature": {
+      "$ref": "#/$defs/TimeSignature",
+      "default": "4/4"
+    },
+    "quantize_resolution": {
+      "$ref": "#/$defs/QuantizeResolution",
+      "default": "mixed_16th_triplet"
+    },
+    "use_repeat_bars": {
+      "default": true,
+      "title": "Use Repeat Bars",
+      "type": "boolean"
+    },
+    "measures": {
+      "items": {
+        "$ref": "#/$defs/QuantizedMeasure"
+      },
+      "title": "Measures",
+      "type": "array"
+    }
+  },
+  "required": [
+    "bpm"
+  ],
+  "title": "QuantizedScore",
+  "type": "object"
+}

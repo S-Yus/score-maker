@@ -1,0 +1,70 @@
+# Drum Score Maker Configuration
+# OWNERSHIP: Orchestrator (contracts/config.example.yaml & config/default.yaml)
+# Workers must read all tunable parameters from this config dict — NO hardcoded magic numbers.
+
+app:
+  max_audio_duration_sec: 360        # 6 minutes max
+  max_upload_size_mb: 150
+  allowed_extensions: [".mp3", ".wav", ".flac"]
+  temp_file_ttl_sec: 3600            # Auto-cleanup intermediate/expired files after 1h
+  log_level: "INFO"
+  log_format: "json"
+
+separation:
+  model: "htdemucs"                  # htdemucs | htdemucs_ft | mdx_extra
+  device: "auto"                     # auto | cuda | cpu
+  segment_sec: 10.0                  # Chunk duration for memory-bounded CPU/GPU processing
+  overlap: 0.25
+  shifts: 1
+  jobs: 0                            # 0 = auto
+  sample_rate: 44100
+
+beat_tracking:
+  backend: "auto"                    # auto | beat_this | madmom | librosa
+  min_bpm: 50.0
+  max_bpm: 220.0
+  default_time_signature: "4/4"
+  allow_tempo_curve: true
+
+transcription:
+  model: "auto"                      # auto | adtof | omnizart | hybrid_dsp
+  device: "auto"
+  onset_dedup_window_ms: 35.0
+  crash_kick_coincidence_window_ms: 45.0
+  ghost_note_velocity_max: 45
+  thresholds:
+    kick: 0.35
+    snare: 0.35
+    hihat_closed: 0.30
+    hihat_open: 0.30
+    hihat_pedal: 0.35
+    tom_high: 0.40
+    tom_low: 0.40
+    tom_floor: 0.40
+    crash: 0.40
+    ride: 0.35
+
+quantization:
+  resolution: "mixed_16th_triplet"   # 16th | mixed_16th_triplet | 8th | triplet_8
+  swing_snap_threshold: 0.20         # Max normalized error to snap to triplet vs 16th
+  drop_low_confidence_below: 0.20
+
+engraving:
+  engine: "lilypond"                 # lilypond | musescore
+  measures_per_system: 4             # 4-5 systems per page, 4 bars per system
+  systems_per_page: 5
+  use_repeat_bars: true              # Use % repeat symbol for consecutive identical bars
+  show_measure_numbers: true
+  show_tempo_marking: true
+  lilypond_bin: "lilypond"
+  musescore_bin: "mscore"
+  paper_size: "a4"
+
+queue:
+  backend: "redis"                   # redis | local_thread (fallback for dev/test without Redis)
+  redis_url: "redis://redis:6379/0"
+  job_timeout_sec: 600
+  worker_concurrency: 1
+
+storage:
+  jobs_dir: "./data/jobs"

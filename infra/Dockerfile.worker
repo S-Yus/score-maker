@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+# Supports both CPU (default) and CUDA builds via TORCH_INDEX_URL build arg:
+#   CPU:  --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+#   CUDA: --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu121
+ARG PYTHON_IMAGE=python:3.11-slim-bookworm
+FROM ${PYTHON_IMAGE}
+
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DSM_CONFIG=/app/config/default.yaml \
+    TORCH_HOME=/app/data/models
+
+WORKDIR /app
+
+# Install system dependencies: LilyPond, ffmpeg, libsndfile1, git (for optional pip packages)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    lilypond \
+    ffmpeg \
+    libsndfile1 \
+    git \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install PyTorch & torchaudio (CPU by default, or CUDA via TORCH_INDEX_URL)
+RUN pip install --upgrade pip && \
+    pip install --index-url "${TORCH_INDEX_URL}" torch torchaudio
+
+# Install worker, Demucs, beat-tracking, transcription, and engraving dependencies
+COPY infra/requirements-worker.txt /app/infra/requirements-worker.txt
+RUN pip install -r /app/infra/requirements-worker.txt
+
+# Copy application code and configuration
+COPY contracts/ /app/contracts/
+COPY config/ /app/config/
+COPY src/ /app/src/
+
+RUN mkdir -p /app/data/jobs /app/data/models
+
+# Run RQ worker (falls back cleanly if configured; processes default queue)
+CMD ["python", "-m", "src.backend.worker"]

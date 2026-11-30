@@ -13,7 +13,7 @@ from contracts.models import AppError, DrumEvent, DrumInstrument, ErrorCode
 from contracts.pipeline import PipelineError
 from src.transcriber.spectral_features import (
     classify_cymbal,
-    classify_hihat,
+    classify_hihat_or_ride,
     classify_tom,
     compute_track_peak_rms,
     estimate_velocity,
@@ -114,8 +114,12 @@ def transcribe_with_adtof(
         )
 
     # Pick peaks with a permissive pre-threshold so postprocess_events can apply
-    # per-instrument thresholds and crash+kick coincidence recovery.
-    picker = PeakPicker(thresholds=[RAW_PRE_THRESHOLD] * len(LABELS_5), fps=ADTOF_FPS)
+    # per-instrument thresholds, ghost snare recovery, and crash+kick coincidence.
+    pre_thresholds = [
+        0.08 if lab == 38 else RAW_PRE_THRESHOLD
+        for lab in LABELS_5
+    ]
+    picker = PeakPicker(thresholds=pre_thresholds, fps=ADTOF_FPS)
     peaks_by_label = picker.pick(activations, labels=LABELS_5, label_offset=0)[0]
 
     track_peak_rms = compute_track_peak_rms(y, sr)
@@ -155,7 +159,8 @@ def transcribe_with_adtof(
                         conf = min(1.0, conf * 1.25)
                     inst = classify_tom(feats)
                 elif midi_label == 42:
-                    inst = classify_hihat(feats)
+                    is_snare = any(abs(t_sec - st) <= 0.035 for st in snare_times)
+                    inst = classify_hihat_or_ride(feats, is_snare_coincident=is_snare)
                 else:  # 49
                     inst = classify_cymbal(feats)
 

@@ -165,13 +165,21 @@ def extract_onset_features(y: np.ndarray, sr: int, onset_sec: float) -> dict[str
     arith_mean = float(np.mean(flat_spec))
     spectral_flatness_mid = geo_mean / max(arith_mean, 1e-10)
 
-    # High-frequency decay ratio (distinguishes open hi-hat / crash from closed / pedal)
+    # High-frequency decay ratio using matched-length windowed segments
+    # (+0.055s..+0.100s vs 0.0s..+0.045s) so fast 16th-note grooves don't overlap.
     hf_decay_ratio = 0.0
-    if decay_end - decay_start >= 128:
-        decay_seg = y[decay_start:decay_end]
-        dec_fft = np.abs(np.fft.rfft(decay_seg, n=n_fft))
-        hf_mask = (freqs >= 5500.0) & (freqs <= 16000.0)
-        att_hf = float(np.sqrt(np.mean(spec[hf_mask] ** 2))) if np.any(hf_mask) else 0.0
+    att_win_end = min(y.size, int((onset_sec + 0.045) * sr))
+    dec_win_start = min(y.size, int((onset_sec + 0.055) * sr))
+    dec_win_end = min(y.size, int((onset_sec + 0.100) * sr))
+    if dec_win_end - dec_win_start >= 256 and att_win_end - start >= 256:
+        att_seg = y[start:att_win_end]
+        dec_seg = y[dec_win_start:dec_win_end]
+        att_w = att_seg * np.hanning(att_seg.size).astype(np.float32)
+        dec_w = dec_seg * np.hanning(dec_seg.size).astype(np.float32)
+        att_fft = np.abs(np.fft.rfft(att_w, n=n_fft))
+        dec_fft = np.abs(np.fft.rfft(dec_w, n=n_fft))
+        hf_mask = (freqs >= 6500.0) & (freqs <= 16000.0)
+        att_hf = float(np.sqrt(np.mean(att_fft[hf_mask] ** 2))) if np.any(hf_mask) else 0.0
         dec_hf = float(np.sqrt(np.mean(dec_fft[hf_mask] ** 2))) if np.any(hf_mask) else 0.0
         if att_hf > 1e-8:
             hf_decay_ratio = dec_hf / att_hf
@@ -193,14 +201,16 @@ def extract_onset_features(y: np.ndarray, sr: int, onset_sec: float) -> dict[str
     }
 
 
-def classify_hihat(features: dict[str, float]) -> DrumInstrument:
+def classify_hihat(features: dict[str, float], is_snare_coincident: bool = False) -> DrumInstrument:
     """Sub-classify a hi-hat onset into closed, open, or pedal."""
     hf_decay = features["hf_decay_ratio"]
     vhigh = features["vhigh_energy"]
     high = features["high_energy"]
     mid = features["mid_energy"]
 
-    if hf_decay >= 0.25:
+    # Require strong >6.5 kHz sustain; raise bar when snare rings at the same onset.
+    open_thresh = 0.68 if is_snare_coincident else 0.42
+    if hf_decay >= open_thresh:
         return DrumInstrument.HIHAT_OPEN
 
     hf_ratio = vhigh / max(mid + high + vhigh, 1e-8)
@@ -208,6 +218,25 @@ def classify_hihat(features: dict[str, float]) -> DrumInstrument:
         return DrumInstrument.HIHAT_PEDAL
 
     return DrumInstrument.HIHAT_CLOSED
+
+
+def classify_hihat_or_ride(
+    features: dict[str, float],
+    is_snare_coincident: bool = False,
+) -> DrumInstrument:
+    """Distinguish ride cymbal from hi-hat when neural hi-hat channel fires on rides."""
+    vhigh = features["vhigh_energy"]
+    high = features["high_energy"]
+    mid = features["mid_energy"]
+    hf_decay = features["hf_decay_ratio"]
+
+    vhigh_to_high = vhigh / max(high, 1e-8)
+    mid_to_vhigh = mid / max(vhigh, 1e-8)
+
+    if not is_snare_coincident and vhigh_to_high < 1.12 and hf_decay >= 0.45 and mid_to_vhigh >= 0.45:
+        return DrumInstrument.RIDE
+
+    return classify_hihat(features, is_snare_coincident=is_snare_coincident)
 
 
 def classify_tom(features: dict[str, float]) -> DrumInstrument:

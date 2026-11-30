@@ -22,10 +22,10 @@ Evaluated on all 24 isolated drum tracks (`*_drums.wav`, total audio duration **
 | Instrument Group | Target F1 | `adtof` F1 (P / R) | `hybrid_dsp` F1 (P / R) | Winner |
 | :--- | :---: | :---: | :---: | :--- |
 | **Kick** (`kick`) | >= 0.85 | **0.9713** (0.9837 / 0.9609) | 0.6568 (0.5056 / 0.9948) | `adtof` (+0.3145) |
-| **Snare** (`snare`) | >= 0.85 | **0.9302** (1.0000 / 0.8958) | 0.5926 (0.9405 / 0.5058) | `adtof` (+0.3376) |
-| **Hi-Hat** (`hihat_closed`, `hihat_open`, `hihat_pedal`) | >= 0.80 | **0.8352** (0.8309 / 0.8492) | **0.8546** (0.8375 / 0.8887) | Tie / `hybrid_dsp` (+0.0194) |
+| **Snare** (`snare`) | >= 0.85 | **0.9452** (1.0000 / 0.9149) | 0.5926 (0.9405 / 0.5058) | `adtof` (+0.3526) |
+| **Hi-Hat** (`hihat_closed`, `hihat_open`, `hihat_pedal`) | >= 0.80 | **0.8587** (0.8586 / 0.8589) | 0.8546 (0.8375 / 0.8887) | `adtof` (+0.0041) |
 | **Tom** (`tom_high`, `tom_low`, `tom_floor`) | >= 0.65 | **0.9268** (1.0000 / 0.8667) | 0.0000 (0.0000 / 0.0000) | `adtof` (+0.9268) |
-| **Cymbal** (`crash`, `ride`) | >= 0.65 | **0.7690** (0.9091 / 0.7528) | 0.0934 (0.1919 / 0.3120) | `adtof` (+0.6756) |
+| **Cymbal** (`crash`, `ride`) | >= 0.65 | **0.8566** (0.9705 / 0.8332) | 0.0934 (0.1919 / 0.3120) | `adtof` (+0.7632) |
 
 ### Runtime Performance (CPU: AMD Ryzen 9 9950X, no GPU)
 
@@ -39,5 +39,5 @@ Evaluated on all 24 isolated drum tracks (`*_drums.wav`, total audio duration **
 ## 3. Conclusion & Adopted Model
 
 - **Adopted primary model (`transcription.model: "auto"` -> `"adtof"`)**: `adtof-pytorch` Frame_RNN combined with our spectral 10-class refiner (`classify_hihat`, `classify_tom`, `classify_cymbal`), tom snare-bleed suppression, and `postprocess_events`.
-- It exceeds every target F1 threshold on the 24-track benchmark (`kick` 0.971, `snare` 0.930, `hihat` 0.835, `tom` 0.927, `cymbal` 0.769) while running ~64x faster than real-time on CPU.
+- It exceeds every target F1 threshold on the 24-track benchmark (`kick` 0.971, `snare` 0.945, `hihat` 0.859, `tom` 0.927, `cymbal` 0.857) while running ~64x faster than real-time on CPU.
 - **`hybrid_dsp`** is retained as a lightweight, zero-neural-weight fallback when `transcription.model: "hybrid_dsp"` is explicitly configured or `adtof_pytorch` is unavailable.

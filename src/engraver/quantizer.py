@@ -26,6 +26,7 @@ from contracts.models import (
     TimeSignature,
 )
 from contracts.pipeline import PipelineError
+from src.engraver.pattern_smoother import smooth_groove_patterns
 
 logger = logging.getLogger("engraver")
 
@@ -207,6 +208,8 @@ def quantize_events(
     drop_below = float(q_cfg.get("drop_low_confidence_below", 0.20))
     ghost_vel_max = int(t_cfg.get("ghost_note_velocity_max", 45))
     swing_snap_threshold = float(q_cfg.get("swing_snap_threshold", 0.20))
+    emit_local_tempos = bool(q_cfg.get("emit_local_tempos", True))
+    tempo_change_threshold_bpm = float(q_cfg.get("tempo_change_threshold_bpm", 3.0))
 
     measure_16ths, beat_16ths, beats_per_measure = measure_geometry(time_signature)
 
@@ -329,13 +332,43 @@ def quantize_events(
             )
         )
 
+    # Trim trailing empty bars (e.g. from a closing downbeat or decay tail), keeping >= 1 bar
+    while len(measures) > 1 and not measures[-1].notes:
+        measures.pop()
+
+    # Compute per-measure local tempos from downbeat intervals when not overridden
+    score_bpm = bpm
+    should_emit_local_tempos = (
+        emit_local_tempos
+        and not (overrides and overrides.bpm is not None)
+        and not beat_grid.is_bpm_overridden
+        and not use_uniform_grid
+        and len(beat_grid.downbeats_sec) >= 2
+    )
+    if should_emit_local_tempos:
+        dbs = beat_grid.downbeats_sec
+        quarter_notes_per_bar = measure_16ths / 4.0
+        first_dur = max(dbs[1] - dbs[0], 1e-3)
+        first_bpm = min(300.0, max(20.1, round(60.0 * quarter_notes_per_bar / first_dur, 1)))
+        score_bpm = first_bpm
+        active_bpm = first_bpm
+        for m_idx, measure in enumerate(measures):
+            if m_idx == 0 or m_idx >= len(dbs) - 1:
+                continue
+            bar_dur = max(dbs[m_idx + 1] - dbs[m_idx], 1e-3)
+            local_bpm = min(300.0, max(20.1, round(60.0 * quarter_notes_per_bar / bar_dur, 1)))
+            if abs(local_bpm - active_bpm) >= tempo_change_threshold_bpm:
+                measure.bpm = local_bpm
+                active_bpm = local_bpm
+
     score = QuantizedScore(
-        bpm=bpm,
+        bpm=score_bpm,
         time_signature=time_signature,
         quantize_resolution=resolution,
         use_repeat_bars=use_repeat_bars,
         measures=measures,
     )
+    score = smooth_groove_patterns(score, config)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")

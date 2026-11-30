@@ -355,3 +355,70 @@ def test_artifact_not_ready_returns_409(tmp_path: Path, mocked_stages: dict[str,
         rerender_resp = client.post(f"/jobs/{job_id}/rerender", json={"bpm": 120})
         assert rerender_resp.status_code == 409
         assert rerender_resp.json()["code"] == ErrorCode.ARTIFACT_NOT_READY.value
+
+        score_json_resp = client.get(f"/jobs/{job_id}/score.json")
+        assert score_json_resp.status_code == 409
+        assert score_json_resp.json()["code"] == ErrorCode.ARTIFACT_NOT_READY.value
+
+        put_score_resp = client.put(
+            f"/jobs/{job_id}/score",
+            json={"bpm": 120.0, "measures": []},
+        )
+        assert put_score_resp.status_code == 409
+        assert put_score_resp.json()["code"] == ErrorCode.ARTIFACT_NOT_READY.value
+
+
+def test_get_and_put_score_json_re_engraves(tmp_path: Path, mocked_stages: dict[str, MagicMock]) -> None:
+    app = create_app(config=_base_test_config(tmp_path))
+    with TestClient(app) as client:
+        # 404 for missing job
+        assert client.get("/jobs/missing/score.json").status_code == 404
+        assert client.put("/jobs/missing/score", json={"bpm": 120.0, "measures": []}).status_code == 404
+
+        resp = client.post(
+            "/jobs",
+            files={"file": ("song.wav", _make_wav_bytes(0.2), "audio/wav")},
+        )
+        assert resp.status_code == 202
+        job_id = resp.json()["job_id"]
+        _wait_for_terminal(client, job_id)
+
+        # GET score.json returns QuantizedScore
+        get_resp = client.get(f"/jobs/{job_id}/score.json")
+        assert get_resp.status_code == 200
+        score_data = get_resp.json()
+        assert score_data["bpm"] == 120.0
+        assert len(score_data["measures"]) == 1
+
+        # Validation error on invalid QuantizedScore (bpm > 300)
+        bad_resp = client.put(
+            f"/jobs/{job_id}/score",
+            json={**score_data, "bpm": 999.0},
+        )
+        assert bad_resp.status_code == 400
+        assert bad_resp.json()["code"] == ErrorCode.VALIDATION_ERROR.value
+
+        # Valid PUT updates score.json, calls engrave_score synchronously, and updates JobState
+        edited_score = {
+            **score_data,
+            "bpm": 135.0,
+            "time_signature": "3/4",
+            "quantize_resolution": "8th",
+            "use_repeat_bars": False,
+        }
+        put_resp = client.put(f"/jobs/{job_id}/score", json=edited_score)
+        assert put_resp.status_code == 200
+        updated_state = put_resp.json()
+        assert updated_state["applied_bpm"] == 135.0
+        assert updated_state["applied_time_signature"] == "3/4"
+        assert updated_state["quantize_resolution"] == "8th"
+        assert updated_state["use_repeat_bars"] is False
+
+        # engrave_score ran again synchronously; separation/beat/transcribe did not
+        assert mocked_stages["engrave_score"].call_count == 2
+        assert mocked_stages["separate_drums"].call_count == 1
+        assert mocked_stages["quantize_events"].call_count == 1
+
+        # Subsequent GET score.json and score.pdf reflect the edited score
+        assert client.get(f"/jobs/{job_id}/score.json").json()["bpm"] == 135.0
+        assert b"bpm=135.0" in client.get(f"/jobs/{job_id}/score.pdf").content

@@ -136,6 +136,52 @@ paths:
           content:
             application/vnd.recordare.musicxml+xml: {}
 
+  /jobs/{job_id}/score.json:
+    get:
+      summary: Get quantized score JSON for interactive editing
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: QuantizedScore JSON
+          content:
+            application/json: {}
+        "404":
+          description: Job not found
+        "409":
+          description: Score not ready yet
+
+  /jobs/{job_id}/score:
+    put:
+      summary: Save edited QuantizedScore JSON and re-engrave PDF, MIDI, and MusicXML
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Score re-engraved synchronously or updated JobState returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobState"
+        "404":
+          description: Job not found
+        "409":
+          description: Base job not completed yet
+
   /jobs/{job_id}/rerender:
     post:
       summary: Re-quantize and re-engrave using cached separation and transcription results

@@ -111,3 +111,63 @@ export const TIME_SIGNATURE_OPTIONS: readonly TimeSignature[] = [
   "3/4",
   "6/8",
 ];
+
+export type DrumInstrument =
+  | "crash"
+  | "ride"
+  | "hihat_open"
+  | "hihat_closed"
+  | "tom_high"
+  | "tom_low"
+  | "tom_floor"
+  | "snare"
+  | "kick"
+  | "hihat_pedal";
+
+export type Articulation = "normal" | "ghost" | "accent" | "open" | "closed";
+
+export type TupletType = "none" | "triplet_8" | "triplet_16";
+
+export interface QuantizedNote {
+  position_16th: number;
+  instrument: DrumInstrument;
+  articulation: Articulation;
+  is_ghost: boolean;
+  velocity: number;
+  tuplet: TupletType;
+}
+
+export interface QuantizedMeasure {
+  measure_number: number;
+  bpm?: number | null;
+  time_signature?: TimeSignature | null;
+  notes: QuantizedNote[];
+}
+
+export interface QuantizedScore {
+  version: string;
+  title: string;
+  bpm: number;
+  time_signature: TimeSignature;
+  quantize_resolution: QuantizeResolution;
+  use_repeat_bars: boolean;
+  measures: QuantizedMeasure[];
+}
+
+export const DRUM_INSTRUMENTS_ORDER: readonly {
+  id: DrumInstrument;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: "crash", label: "Crash Cymbal", shortLabel: "Crash" },
+  { id: "ride", label: "Ride Cymbal", shortLabel: "Ride" },
+  { id: "hihat_open", label: "Hi-Hat (Open)", shortLabel: "HH Open" },
+  { id: "hihat_closed", label: "Hi-Hat (Closed)", shortLabel: "HH Cls" },
+  { id: "tom_high", label: "High Tom", shortLabel: "Tom Hi" },
+  { id: "tom_low", label: "Low Tom", shortLabel: "Tom Lo" },
+  { id: "tom_floor", label: "Floor Tom", shortLabel: "Floor" },
+  { id: "snare", label: "Snare Drum", shortLabel: "Snare" },
+  { id: "kick", label: "Kick Drum", shortLabel: "Kick" },
+  { id: "hihat_pedal", label: "Hi-Hat (Pedal)", shortLabel: "HH Ped" },
+] as const;
+

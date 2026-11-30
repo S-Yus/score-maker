@@ -1,4 +1,10 @@
-import type { AppError, JobCreateParams, JobState, RerenderRequest } from "./types";
+import type {
+  AppError,
+  JobCreateParams,
+  JobState,
+  QuantizedScore,
+  RerenderRequest,
+} from "./types";
 
 export function getApiBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
@@ -125,4 +131,40 @@ export function getScoreMidiUrl(jobId: string): string {
 
 export function getScoreMusicXmlUrl(jobId: string): string {
   return `${getApiBaseUrl()}/jobs/${encodeURIComponent(jobId)}/score.musicxml`;
+}
+
+export async function fetchQuantizedScore(
+  jobId: string,
+): Promise<QuantizedScore> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/jobs/${encodeURIComponent(jobId)}/score.json`,
+    {
+      method: "GET",
+      cache: "no-store",
+    },
+  );
+
+  if (!res.ok) {
+    throw new ApiRequestError(res.status, await parseErrorResponse(res));
+  }
+  return (await res.json()) as QuantizedScore;
+}
+
+export async function saveEditedScore(
+  jobId: string,
+  score: QuantizedScore,
+): Promise<JobState> {
+  const res = await fetch(
+    `${getApiBaseUrl()}/jobs/${encodeURIComponent(jobId)}/score`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(score),
+    },
+  );
+
+  if (!res.ok) {
+    throw new ApiRequestError(res.status, await parseErrorResponse(res));
+  }
+  return (await res.json()) as JobState;
 }

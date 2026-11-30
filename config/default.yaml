@@ -32,6 +32,8 @@ transcription:
   onset_dedup_window_ms: 35.0
   crash_kick_coincidence_window_ms: 45.0
   ghost_note_velocity_max: 45
+  snare_ghost_threshold: 0.22
+  cymbal_window_sec: 1.5
   thresholds:
     kick: 0.35
     snare: 0.35
@@ -48,6 +50,15 @@ quantization:
   resolution: "mixed_16th_triplet"   # 16th | mixed_16th_triplet | 8th | triplet_8
   swing_snap_threshold: 0.20         # Max normalized error to snap to triplet vs 16th
   drop_low_confidence_below: 0.20
+  emit_local_tempos: true            # Populate QuantizedMeasure.bpm on tempo-drift sections
+  tempo_change_threshold_bpm: 3.0    # Min BPM delta to emit a new measure tempo marking
+  groove_smoothing:
+    enabled: true                    # Beat-synchronous pattern consensus smoothing
+    cymbal_consistency: true         # Per-measure ride vs hi-hat ostinato consistency
+    min_cluster_bars: 3              # Min similar bars to form a groove consensus
+    similarity_threshold: 0.78       # Jaccard similarity threshold on kick/snare/hihat/ride
+    restore_consensus_ratio: 0.75    # Restore hits present in >= 75% of cluster bars
+    prune_outlier_ratio: 0.15        # Prune isolated stray hits present in <= 15% of cluster bars
 
 engraving:
   engine: "lilypond"                 # lilypond | musescore

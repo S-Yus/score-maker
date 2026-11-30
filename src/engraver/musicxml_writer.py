@@ -191,6 +191,13 @@ def write_musicxml(
                 ET.SubElement(met, "beat-unit").text = "quarter"
                 ET.SubElement(met, "per-minute").text = str(int(round(score.bpm)))
                 ET.SubElement(direction, "sound", {"tempo": f"{score.bpm:.1f}"})
+        elif show_tempo_marking and measure.bpm is not None:
+            direction = ET.SubElement(m_el, "direction", {"placement": "above"})
+            dt = ET.SubElement(direction, "direction-type")
+            met = ET.SubElement(dt, "metronome")
+            ET.SubElement(met, "beat-unit").text = "quarter"
+            ET.SubElement(met, "per-minute").text = str(int(round(measure.bpm)))
+            ET.SubElement(direction, "sound", {"tempo": f"{measure.bpm:.1f}"})
 
         rep_state = repeat_states[m_idx]
         if rep_state in ("start", "stop"):

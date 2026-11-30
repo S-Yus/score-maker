@@ -22,6 +22,7 @@ from contracts.models import (
     JobCreateOptions,
     JobState,
     JobStatus,
+    QuantizedScore,
     QuantizeResolution,
     RerenderRequest,
     TimeSignature,
@@ -33,6 +34,7 @@ from src.backend.logging_utils import get_logger
 from src.backend.storage import (
     BEAT_GRID_FILENAME,
     DRUM_EVENTS_FILENAME,
+    QUANTIZED_SCORE_FILENAME,
     SCORE_MID_FILENAME,
     SCORE_MUSICXML_FILENAME,
     SCORE_PDF_FILENAME,
@@ -43,6 +45,7 @@ from src.backend.storage import (
     save_job_state,
     update_job_state,
 )
+from src.backend import worker as worker_mod
 from src.backend.worker import JobQueue, is_gpu_available
 
 DEFAULT_CORS_ORIGINS = [
@@ -314,6 +317,59 @@ def create_app(
             SCORE_MUSICXML_FILENAME,
             "application/vnd.recordare.musicxml+xml",
         )
+
+    @application.get("/jobs/{job_id}/score.json")
+    def get_score_json(job_id: str) -> FileResponse:
+        return _serve_artifact(
+            job_id,
+            QUANTIZED_SCORE_FILENAME,
+            "application/json",
+        )
+
+    @application.put("/jobs/{job_id}/score", response_model=JobState)
+    def update_score(job_id: str, score: QuantizedScore) -> JobState:
+        job_dir, state = _get_job_or_404(job_id)
+        if state.status != JobStatus.DONE:
+            raise PipelineError(
+                AppError(
+                    code=ErrorCode.ARTIFACT_NOT_READY,
+                    message=f"Base job is not completed yet (status: {state.status.value}).",
+                    detail=f"status={state.status.value}",
+                    retryable=state.status not in {JobStatus.FAILED, JobStatus.DONE},
+                )
+            )
+
+        score_path = job_dir / QUANTIZED_SCORE_FILENAME
+        score_path.write_text(score.model_dump_json(indent=2), encoding="utf-8")
+
+        try:
+            engrave_score = worker_mod._get_engrave_score()
+            engrave_score(score_path, job_dir, cfg)
+        except PipelineError:
+            raise
+        except Exception as exc:
+            raise PipelineError(
+                AppError(
+                    code=ErrorCode.ENGRAVING_FAILED,
+                    message=str(exc) or "Failed to re-engrave edited score.",
+                )
+            ) from exc
+
+        updated = update_job_state(
+            job_dir,
+            applied_bpm=score.bpm,
+            applied_time_signature=score.time_signature,
+            quantize_resolution=score.quantize_resolution,
+            use_repeat_bars=score.use_repeat_bars,
+            stage_message="Score updated and re-engraved",
+            error=None,
+        )
+        logger.info(
+            "Updated and re-engraved score for job %s",
+            job_id,
+            extra={"job_id": job_id, "stage": "engraving"},
+        )
+        return updated
 
     @application.post(
         "/jobs/{job_id}/rerender",

@@ -21,6 +21,7 @@ import { ErrorBanner } from "./ErrorBanner";
 import { PdfPreview } from "./PdfPreview";
 import { ProgressTracker } from "./ProgressTracker";
 import { ScoreControls } from "./ScoreControls";
+import { ScoreEditor } from "./ScoreEditor";
 import { UploadPanel } from "./UploadPanel";
 
 const ACTIVE_STATUSES = new Set([
@@ -44,6 +45,9 @@ export function StudioWorkspace() {
   const [error, setError] = useState<AppError | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isRerendering, setIsRerendering] = useState<boolean>(false);
+  const [activeOutputTab, setActiveOutputTab] = useState<"preview" | "editor">(
+    "preview",
+  );
 
   const handleFileSelect = useCallback((file: File | null) => {
     setError(null);
@@ -247,11 +251,55 @@ export function StudioWorkspace() {
 
             {job.status === "done" ? (
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                <div className="lg:col-span-8">
-                  <PdfPreview
-                    pdfUrl={getScorePdfUrl(job.job_id, job.updated_at)}
-                    filename={job.filename}
-                  />
+                <div className="flex flex-col gap-3 lg:col-span-8">
+                  <div
+                    role="tablist"
+                    aria-label="Score output views"
+                    className="inline-flex w-fit items-center rounded-xl border border-slate-200 bg-white p-1 shadow-2xs"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeOutputTab === "preview"}
+                      onClick={() => setActiveOutputTab("preview")}
+                      data-testid="tab-preview"
+                      className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                        activeOutputTab === "preview"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      PDF Score Preview
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeOutputTab === "editor"}
+                      onClick={() => setActiveOutputTab("editor")}
+                      data-testid="tab-editor"
+                      className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                        activeOutputTab === "editor"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      Interactive Step Editor
+                    </button>
+                  </div>
+
+                  {activeOutputTab === "preview" ? (
+                    <PdfPreview
+                      pdfUrl={getScorePdfUrl(job.job_id, job.updated_at)}
+                      filename={job.filename}
+                    />
+                  ) : (
+                    <ScoreEditor
+                      jobId={job.job_id}
+                      jobUpdatedAt={job.updated_at}
+                      onScoreSaved={(updatedJob) => setJob(updatedJob)}
+                      onError={(appErr) => setError(appErr)}
+                    />
+                  )}
                 </div>
                 <div className="lg:col-span-4">
                   <ScoreControls

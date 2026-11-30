@@ -13,6 +13,7 @@ from contracts.pipeline import PipelineError
 from src.transcriber.spectral_features import (
     classify_cymbal,
     classify_hihat,
+    classify_hihat_or_ride,
     classify_tom,
     compute_track_peak_rms,
     estimate_velocity,
@@ -113,3 +114,24 @@ def test_classify_cymbal_crash_vs_ride() -> None:
     }
     assert classify_cymbal(crash_feats) == DrumInstrument.CRASH
     assert classify_cymbal(ride_feats) == DrumInstrument.RIDE
+
+
+def test_classify_hihat_or_ride_distinguishes_ride_and_snare_bleed() -> None:
+    ride_feats = {
+        "hf_decay_ratio": 0.90,
+        "vhigh_energy": 0.90,
+        "high_energy": 1.05,
+        "mid_energy": 0.85,
+        "total_rms": 0.25,
+    }
+    assert classify_hihat_or_ride(ride_feats, is_snare_coincident=False) == DrumInstrument.RIDE
+
+    # Closed hi-hat with snare bleed (hf_decay=0.52 < 0.68) must stay hihat_closed, not hihat_open
+    snare_hh_feats = {
+        "hf_decay_ratio": 0.52,
+        "vhigh_energy": 2.20,
+        "high_energy": 4.20,
+        "mid_energy": 3.50,
+        "total_rms": 0.45,
+    }
+    assert classify_hihat_or_ride(snare_hh_feats, is_snare_coincident=True) == DrumInstrument.HIHAT_CLOSED

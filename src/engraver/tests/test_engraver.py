@@ -147,6 +147,7 @@ def test_quantize_and_engrave_3_4_and_6_8(tmp_path: Path, default_config: dict) 
             DrumEvent(time_sec=0.75, instrument=DrumInstrument.HIHAT_CLOSED, velocity=80, confidence=0.9),
             DrumEvent(time_sec=1.00, instrument=DrumInstrument.TOM_HIGH, velocity=95, confidence=0.9),
             DrumEvent(time_sec=1.25, instrument=DrumInstrument.TOM_FLOOR, velocity=95, confidence=0.9),
+            DrumEvent(time_sec=1.50, instrument=DrumInstrument.KICK, velocity=110, confidence=0.95),
         ]
         ev_path, bg_path, sc_path = _write_inputs(
             work, events, duration_sec=3.0, bpm=120.0, ts=ts
@@ -328,5 +329,100 @@ def test_triplet_carryover_to_next_beat_clears_tuplet(tmp_path: Path, default_co
     by_pos = {n.position_16th: n for n in score.measures[0].notes}
     assert 4.0 in by_pos
     assert by_pos[4.0].tuplet == "none"
+
+
+def test_trims_trailing_empty_measures_preserving_interior_empty_bars(
+    tmp_path: Path, default_config: dict
+) -> None:
+    # 3 bars with notes in bar 1 and bar 3, empty bar 2, plus a 4th closing downbeat
+    downbeats = [0.0, 2.0, 4.0, 6.0]
+    events = [
+        DrumEvent(time_sec=0.0, instrument=DrumInstrument.KICK, velocity=100, confidence=0.95),
+        DrumEvent(time_sec=4.0, instrument=DrumInstrument.SNARE, velocity=100, confidence=0.95),
+    ]
+    ev_path, bg_path, sc_path = _write_inputs(
+        tmp_path,
+        events,
+        duration_sec=6.5,
+        bpm=120.0,
+        ts=TimeSignature.FOUR_FOUR,
+        downbeats_sec=downbeats,
+    )
+    score = quantize_events(ev_path, bg_path, sc_path, default_config)
+    assert len(score.measures) == 3
+    assert len(score.measures[0].notes) == 1
+    assert len(score.measures[1].notes) == 0  # interior empty bar preserved
+    assert len(score.measures[2].notes) == 1
+
+    # Entirely empty score still keeps 1 measure
+    ev_empty, bg_empty, sc_empty = _write_inputs(
+        tmp_path / "empty" if False else tmp_path,
+        [],
+        duration_sec=4.0,
+        bpm=120.0,
+        ts=TimeSignature.FOUR_FOUR,
+        downbeats_sec=[0.0, 2.0, 4.0],
+    )
+    empty_score = quantize_events(ev_empty, bg_empty, sc_empty, default_config)
+    assert len(empty_score.measures) == 1
+
+
+def test_local_tempo_changes_in_quantizer_lilypond_midi_musicxml(
+    tmp_path: Path, default_config: dict
+) -> None:
+    # 4 bars of 4/4 accelerating: bar 1 = 120 BPM (2.0s), bar 2 = 120 BPM (2.0s),
+    # bar 3 = 150 BPM (1.6s), bar 4 = 150 BPM (1.6s) -> downbeats at 0.0, 2.0, 4.0, 5.6, 7.2
+    downbeats = [0.0, 2.0, 4.0, 5.6, 7.2]
+    events = []
+    for m_idx in range(4):
+        b0 = downbeats[m_idx]
+        bar_dur = downbeats[m_idx + 1] - b0
+        events.append(DrumEvent(time_sec=b0, instrument=DrumInstrument.KICK, velocity=110, confidence=0.95))
+        events.append(DrumEvent(time_sec=b0 + bar_dur * 0.25, instrument=DrumInstrument.SNARE, velocity=105, confidence=0.95))
+
+    ev_path, bg_path, sc_path = _write_inputs(
+        tmp_path,
+        events,
+        duration_sec=7.2,
+        bpm=130.0,
+        ts=TimeSignature.FOUR_FOUR,
+        downbeats_sec=downbeats,
+    )
+    score = quantize_events(ev_path, bg_path, sc_path, default_config)
+    assert len(score.measures) == 4
+    assert score.bpm == 120.0
+    assert score.measures[0].bpm is None
+    assert score.measures[1].bpm is None
+    assert score.measures[2].bpm == 150.0
+    assert score.measures[3].bpm is None
+
+    out_dir = tmp_path / "tempo_out"
+    outputs = engrave_score(sc_path, out_dir, default_config)
+
+    # LilyPond has both \tempo 4 = 120 and \tempo 4 = 150, and does NOT collapse bar 2+3 into % repeat
+    ly_text = (out_dir / "score.ly").read_text(encoding="utf-8")
+    assert "\\tempo 4 = 120" in ly_text
+    assert "\\tempo 4 = 150" in ly_text
+    assert "\\repeat percent 2" in ly_text  # bars 1-2 only, not crossing bar 3 tempo change
+
+    # MIDI has both 120 BPM and 150 BPM set_tempo meta messages
+    mid = mido.MidiFile(outputs.midi_path)
+    tempos = [round(mido.tempo2bpm(msg.tempo), 1) for msg in mid.tracks[0] if msg.type == "set_tempo"]
+    assert tempos == [120.0, 150.0]
+
+    # MusicXML has both 120 and 150 sound tempos
+    root = ET.parse(outputs.musicxml_path).getroot()
+    xml_tempos = [s.get("tempo") for s in root.findall(".//sound")]
+    assert xml_tempos == ["120.0", "150.0"]
+
+    # Overriding BPM suppresses per-measure local tempos
+    sc_ovr = tmp_path / "score_ovr.json"
+    ovr_score = quantize_events(
+        ev_path, bg_path, sc_ovr, default_config, overrides=RerenderRequest(bpm=140.0)
+    )
+    assert ovr_score.bpm == 140.0
+    assert all(m.bpm is None for m in ovr_score.measures)
+
+
 
 

@@ -113,21 +113,97 @@ def _recover_crash_kick_coincidence(
     return kept + recovered
 
 
+OSTINATO_CYMBALS = {
+    DrumInstrument.RIDE,
+    DrumInstrument.HIHAT_CLOSED,
+    DrumInstrument.HIHAT_OPEN,
+}
+TOM_INSTRUMENTS = {
+    DrumInstrument.TOM_HIGH,
+    DrumInstrument.TOM_LOW,
+    DrumInstrument.TOM_FLOOR,
+}
+
+
+def _smooth_cymbal_ostinato(
+    events: list[DrumEvent],
+    cymbal_window_sec: float,
+) -> list[DrumEvent]:
+    """Unify isolated ride vs hi-hat misclassifications within +/- cymbal_window_sec/2."""
+    if cymbal_window_sec <= 0.0 or not events:
+        return events
+
+    half_win = cymbal_window_sec / 2.0
+    ostinato_indices = [i for i, e in enumerate(events) if e.instrument in OSTINATO_CYMBALS]
+    if len(ostinato_indices) < 2:
+        return events
+
+    updated = list(events)
+    for idx in ostinato_indices:
+        ev = events[idx]
+        n_ride = 0
+        n_hh = 0
+        for j in ostinato_indices:
+            other = events[j]
+            if abs(other.time_sec - ev.time_sec) <= half_win:
+                if other.instrument == DrumInstrument.RIDE:
+                    n_ride += 1
+                else:
+                    n_hh += 1
+        total = n_ride + n_hh
+        if total < 2:
+            continue
+        if n_ride / total >= 0.60 and ev.instrument != DrumInstrument.RIDE:
+            updated[idx] = ev.model_copy(update={"instrument": DrumInstrument.RIDE})
+        elif n_hh / total >= 0.60 and ev.instrument == DrumInstrument.RIDE:
+            updated[idx] = ev.model_copy(update={"instrument": DrumInstrument.HIHAT_CLOSED})
+
+    return updated
+
+
 def postprocess_events(
     raw_events: list[DrumEvent],
     config: dict[str, Any],
 ) -> list[DrumEvent]:
-    """Apply per-instrument thresholds, onset deduplication, and crash+kick handling."""
+    """Apply per-instrument thresholds, ghost snare recovery, dedup, crash+kick, and cymbal smoothing."""
     t_cfg = config.get("transcription", {}) if isinstance(config, dict) else {}
     thresholds = t_cfg.get("thresholds", {}) or {}
     dedup_window_sec = float(t_cfg.get("onset_dedup_window_ms", 35.0)) / 1000.0
     coincidence_window_sec = float(t_cfg.get("crash_kick_coincidence_window_ms", 45.0)) / 1000.0
+    snare_ghost_threshold = float(t_cfg.get("snare_ghost_threshold", 0.22))
+    ghost_vel_max = int(t_cfg.get("ghost_note_velocity_max", 45))
+    cymbal_window_sec = float(t_cfg.get("cymbal_window_sec", 1.5))
 
-    # 1. Per-instrument confidence thresholding
-    filtered = [
-        ev for ev in raw_events
-        if ev.confidence >= _get_threshold(thresholds, ev.instrument)
+    snare_thresh = _get_threshold(thresholds, DrumInstrument.SNARE)
+    strong_snares = [
+        e for e in raw_events
+        if e.instrument == DrumInstrument.SNARE and e.confidence >= snare_thresh
     ]
+    loud_toms = [
+        e for e in raw_events
+        if e.instrument in TOM_INSTRUMENTS and e.confidence >= _get_threshold(thresholds, e.instrument)
+    ]
+
+    # 1. Per-instrument confidence thresholding + soft ghost snare recovery
+    filtered: list[DrumEvent] = []
+    for ev in raw_events:
+        thresh = _get_threshold(thresholds, ev.instrument)
+        if ev.confidence >= thresh:
+            filtered.append(ev)
+        elif (
+            ev.instrument == DrumInstrument.SNARE
+            and snare_ghost_threshold <= ev.confidence < snare_thresh
+        ):
+            near_strong_snare = any(
+                abs(ev.time_sec - s.time_sec) <= dedup_window_sec for s in strong_snares
+            )
+            near_loud_tom = any(
+                abs(ev.time_sec - t.time_sec) <= dedup_window_sec for t in loud_toms
+            )
+            if not near_strong_snare and not near_loud_tom:
+                filtered.append(
+                    ev.model_copy(update={"velocity": min(ev.velocity, ghost_vel_max)})
+                )
 
     # 2. Crash + kick simultaneous hit recovery (so neither masks the other)
     with_coincidence = _recover_crash_kick_coincidence(
@@ -137,6 +213,9 @@ def postprocess_events(
     # 3. Same-instrument onset deduplication
     deduped = _deduplicate_same_instrument(with_coincidence, dedup_window_sec)
 
-    # 4. Sort chronologically
-    deduped.sort(key=lambda e: (e.time_sec, e.instrument.value))
-    return deduped
+    # 4. Temporal ride vs hi-hat consistency smoothing
+    smoothed = _smooth_cymbal_ostinato(deduped, cymbal_window_sec)
+
+    # 5. Sort chronologically
+    smoothed.sort(key=lambda e: (e.time_sec, e.instrument.value))
+    return smoothed

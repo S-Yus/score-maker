@@ -41,28 +41,40 @@ def write_midi(score: QuantizedScore, output_path: Path) -> Path:
         )
     )
 
-    # Collect (abs_tick, is_note_on, midi_note, velocity)
-    raw_events: list[tuple[int, int, int, int]] = []
+    # Collect (abs_tick, priority, msg) where priority: 0=meta tempo, 1=note_off, 2=note_on
+    raw_msgs: list[tuple[int, int, mido.Message | mido.MetaMessage]] = []
     for m_idx, measure in enumerate(score.measures):
         bar_start_tick = m_idx * measure_ticks
+        if measure.bpm is not None and measure.measure_number > 1:
+            raw_msgs.append(
+                (
+                    bar_start_tick,
+                    0,
+                    mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(measure.bpm), time=0),
+                )
+            )
         for note in measure.notes:
             onset_tick = bar_start_tick + int(round(note.position_16th * ticks_per_16th))
             midi_note = notation_map[note.instrument].gm_midi_note
             vel = max(1, min(127, note.velocity))
-            raw_events.append((onset_tick, 1, midi_note, vel))
-            raw_events.append((onset_tick + note_gate_ticks, 0, midi_note, 0))
+            raw_msgs.append(
+                (onset_tick, 2, mido.Message("note_on", channel=9, note=midi_note, velocity=vel, time=0))
+            )
+            raw_msgs.append(
+                (
+                    onset_tick + note_gate_ticks,
+                    1,
+                    mido.Message("note_off", channel=9, note=midi_note, velocity=0, time=0),
+                )
+            )
 
-    # Sort by tick, with note_off (0) before note_on (1) at identical ticks
-    raw_events.sort(key=lambda item: (item[0], item[1], item[2]))
+    raw_msgs.sort(key=lambda item: (item[0], item[1]))
 
     last_tick = 0
-    for abs_tick, is_on, midi_note, vel in raw_events:
+    for abs_tick, _, msg in raw_msgs:
         delta = max(0, abs_tick - last_tick)
         last_tick = abs_tick
-        msg_type = "note_on" if is_on else "note_off"
-        track.append(
-            mido.Message(msg_type, channel=9, note=midi_note, velocity=vel, time=delta)
-        )
+        track.append(msg.copy(time=delta))
 
     total_ticks = len(score.measures) * measure_ticks
     end_delta = max(0, total_ticks - last_tick)

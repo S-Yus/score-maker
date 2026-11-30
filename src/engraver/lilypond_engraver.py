@@ -153,6 +153,9 @@ def generate_lilypond_source(score: QuantizedScore, config: dict[str, Any]) -> s
         h_str = _format_tokens_list(hands_tokens, m_ts, notation_map)
         f_str = _format_tokens_list(feet_tokens, m_ts, notation_map)
 
+        if show_tempo_marking and measure.bpm is not None and measure.measure_number > 1:
+            h_str = f"\\tempo 4 = {int(round(measure.bpm))} {h_str}"
+
         end_bar_num = start_idx + count
         break_suffix = " \\break" if (end_bar_num % measures_per_system == 0 and end_bar_num < len(score.measures)) else ""
 

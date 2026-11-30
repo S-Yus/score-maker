@@ -16,7 +16,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import yaml
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset, Subset
 
 from src.training.datasets import DrumTrainingDataset
 from src.training.midi_labels import DRUM_CLASSES, NUM_CLASSES
@@ -206,6 +206,84 @@ def evaluate_onset_f1(
     }
 
 
+def _match_peak_indices(
+    pred_idx: np.ndarray,
+    gt_idx: np.ndarray,
+    tolerance_frames: int,
+) -> tuple[int, int, int]:
+    """Greedy two-pointer matching between sorted 1D frame indices."""
+    n_p = int(pred_idx.size)
+    n_g = int(gt_idx.size)
+    if n_g == 0 and n_p == 0:
+        return 0, 0, 0
+    if n_g == 0:
+        return 0, n_p, 0
+    if n_p == 0:
+        return 0, 0, n_g
+
+    tp = 0
+    i = 0
+    j = 0
+    while i < n_p and j < n_g:
+        diff = int(pred_idx[i]) - int(gt_idx[j])
+        if abs(diff) <= tolerance_frames:
+            tp += 1
+            i += 1
+            j += 1
+        elif diff < -tolerance_frames:
+            i += 1
+        else:
+            j += 1
+    return tp, n_p - tp, n_g - tp
+
+
+def accumulate_onset_counts_batch(
+    probs: torch.Tensor,
+    targets: torch.Tensor,
+    mask: torch.Tensor,
+    *,
+    threshold: float = 0.35,
+    tolerance_frames: int = 5,
+    peak_radius: int = 2,
+) -> tuple[int, int, int]:
+    """Vectorized peak detection via `max_pool1d` + streaming `(tp, fp, fn)` counts."""
+    probs_t = probs.transpose(1, 2)  # (B, C, T)
+    targets_t = targets.transpose(1, 2)  # (B, C, T)
+    mask_t = mask.unsqueeze(1)  # (B, 1, T)
+
+    k = peak_radius * 2 + 1
+    pooled_p = F.max_pool1d(probs_t, kernel_size=k, stride=1, padding=peak_radius)
+    pred_peaks = (probs_t == pooled_p) & (probs_t >= threshold) & mask_t
+
+    pooled_g = F.max_pool1d(targets_t, kernel_size=3, stride=1, padding=1)
+    gt_peaks = (targets_t == pooled_g) & (targets_t >= 0.99) & mask_t
+
+    pred_coords = torch.nonzero(pred_peaks, as_tuple=False).cpu().numpy()
+    gt_coords = torch.nonzero(gt_peaks, as_tuple=False).cpu().numpy()
+
+    # Group sorted time indices by (batch_idx, class_idx)
+    pred_map: dict[tuple[int, int], list[int]] = {}
+    for b, c, t in pred_coords:
+        pred_map.setdefault((int(b), int(c)), []).append(int(t))
+
+    gt_map: dict[tuple[int, int], list[int]] = {}
+    for b, c, t in gt_coords:
+        gt_map.setdefault((int(b), int(c)), []).append(int(t))
+
+    tp_total = 0
+    fp_total = 0
+    fn_total = 0
+    for key in set(pred_map.keys()) | set(gt_map.keys()):
+        p_arr = np.asarray(pred_map.get(key, ()), dtype=np.int32)
+        g_arr = np.asarray(gt_map.get(key, ()), dtype=np.int32)
+        tp, fp, fn = _match_peak_indices(p_arr, g_arr, tolerance_frames)
+        tp_total += tp
+        fp_total += fp
+        fn_total += fn
+
+    return tp_total, fp_total, fn_total
+
+
 def run_training(
     *,
     dataset_dirs: list[Path],
@@ -219,6 +297,7 @@ def run_training(
     checkpoints_dir: Path | None = None,
     resume_path: Path | None = None,
     num_workers: int = 0,
+    val_max_samples: int | None = None,
     use_amp: bool = True,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -284,19 +363,30 @@ def run_training(
             augment=False,
         )
 
+    if num_workers > 0:
+        train_ds.preload_hits(max_workers=max(1, num_workers))
+        val_ds.preload_hits(max_workers=max(1, num_workers))
+
+    val_eval_ds: Dataset[dict[str, Any]] = val_ds
+    if val_max_samples is not None and val_max_samples > 0 and len(val_ds) > val_max_samples:
+        indices = np.linspace(0, len(val_ds) - 1, num=val_max_samples, dtype=int).tolist()
+        val_eval_ds = Subset(val_ds, indices)
+
     train_loader = DataLoader(
         train_ds,
         batch_size=min(resolved_batch_size, len(train_ds)),
         shuffle=True,
         num_workers=num_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=(num_workers > 0),
     )
     val_loader = DataLoader(
-        val_ds,
-        batch_size=min(resolved_batch_size, len(val_ds)),
+        val_eval_ds,
+        batch_size=min(resolved_batch_size, len(val_eval_ds)),
         shuffle=False,
         num_workers=num_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=(num_workers > 0),
     )
 
     start_epoch = 1
@@ -331,7 +421,7 @@ def run_training(
                 "device": str(device),
                 "amp": amp_enabled,
                 "train_samples": len(train_ds),
-                "val_samples": len(val_ds),
+                "val_samples": len(val_eval_ds),
                 "epochs": resolved_epochs,
                 "batch_size": resolved_batch_size,
                 "best_checkpoint": str(best_ckpt_path),
@@ -381,13 +471,13 @@ def run_training(
         scheduler.step()
         avg_train_loss = total_train_loss / max(1, n_batches)
 
-        # Validation
+        # Validation (streaming vectorized F1 to avoid holding full dataset in RAM)
         model.eval()
         total_val_loss = 0.0
         val_batches = 0
-        preds_probs: list[np.ndarray] = []
-        targets_list: list[np.ndarray] = []
-        masks_list: list[np.ndarray] = []
+        val_tp = 0
+        val_fp = 0
+        val_fn = 0
 
         with torch.no_grad():
             for batch in val_loader:
@@ -412,25 +502,31 @@ def run_training(
                 total_val_loss += float(v_loss.detach().cpu())
                 val_batches += 1
 
-                probs_np = torch.sigmoid(onset_logits).cpu().numpy()
-                tgt_np = onset_targets.cpu().numpy()
-                msk_np = mask.cpu().numpy()
-                for b_i in range(probs_np.shape[0]):
-                    preds_probs.append(probs_np[b_i])
-                    targets_list.append(tgt_np[b_i])
-                    masks_list.append(msk_np[b_i])
+                b_tp, b_fp, b_fn = accumulate_onset_counts_batch(
+                    torch.sigmoid(onset_logits),
+                    onset_targets,
+                    mask,
+                )
+                val_tp += b_tp
+                val_fp += b_fp
+                val_fn += b_fn
 
         avg_val_loss = total_val_loss / max(1, val_batches)
-        metrics = evaluate_onset_f1(preds_probs, targets_list, masks_list)
-        val_f1 = float(metrics["f1"])
+        val_precision = float(val_tp) / float(val_tp + val_fp) if (val_tp + val_fp) > 0 else 0.0
+        val_recall = float(val_tp) / float(val_tp + val_fn) if (val_tp + val_fn) > 0 else 0.0
+        val_f1 = (
+            2.0 * val_precision * val_recall / (val_precision + val_recall)
+            if (val_precision + val_recall) > 0
+            else 0.0
+        )
 
         epoch_stats = {
             "epoch": float(epoch),
             "train_loss": round(avg_train_loss, 5),
             "val_loss": round(avg_val_loss, 5),
             "val_f1": round(val_f1, 5),
-            "val_precision": round(metrics["precision"], 5),
-            "val_recall": round(metrics["recall"], 5),
+            "val_precision": round(val_precision, 5),
+            "val_recall": round(val_recall, 5),
         }
         history.append(epoch_stats)
         logger.info(
@@ -494,6 +590,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument(
+        "--val-max-samples",
+        type=int,
+        default=None,
+        help="Optional cap on validation chunks evaluated per epoch (evenly spaced)",
+    )
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
@@ -515,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         checkpoints_dir=args.checkpoints_dir,
         resume_path=args.resume,
         num_workers=args.num_workers,
+        val_max_samples=args.val_max_samples,
         use_amp=not args.no_amp,
         seed=args.seed,
     )

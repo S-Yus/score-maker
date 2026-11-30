@@ -41,7 +41,7 @@ def test_two_epoch_tiny_smoke_train_on_eval_data(tmp_path: Path) -> None:
     assert payload["instruments"] == [inst.value for inst in DRUM_CLASSES]
     assert model.n_classes == 10
 
-    # Verify --resume continues cleanly from epoch 2 -> epoch 3
+    # Verify --resume continues cleanly from epoch 2 -> epoch 3 with num_workers>0 and val_max_samples
     resumed = run_training(
         dataset_dirs=[Path("eval/data")],
         config=cfg,
@@ -52,6 +52,8 @@ def test_two_epoch_tiny_smoke_train_on_eval_data(tmp_path: Path) -> None:
         device_str="cpu",
         checkpoints_dir=ckpt_dir,
         resume_path=last_ckpt,
+        num_workers=2,
+        val_max_samples=2,
         use_amp=False,
     )
     assert resumed["final_epoch"] == 3

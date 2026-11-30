@@ -160,3 +160,39 @@ def test_download_datasets_check_only_offline_safe(tmp_path: Path) -> None:
         ):
             rc = download_run_cli(["--dataset", "all", "--output-dir", str(tmp_path), "--check-only"])
             assert rc == 0
+
+
+def test_preload_hits_populates_cache_parallel_and_sequential(tmp_path: Path) -> None:
+    cfg = _train_cfg()
+    midi_dir = tmp_path / "many"
+    wav_path = _write_wav(midi_dir / "shared.wav", sec=1.0)
+    midi_path = _write_drum_midi(midi_dir / "shared.mid")
+
+    # Small (<100) path using eval/data
+    ds_small = DrumTrainingDataset(Path("eval/data"), cfg, split="all")
+    loaded_small = ds_small.preload_hits(max_workers=4)
+    assert loaded_small > 0
+    assert ds_small.preload_hits(max_workers=4) == 0  # already cached
+
+    # >= 100 unique MIDI files triggers ProcessPoolExecutor
+    from src.training.datasets import DrumTrackRecord
+
+    ds_many = DrumTrainingDataset(Path("eval/data"), cfg, split="val")
+    ds_many._hits_cache.clear()
+    ds_many.records = []
+    for i in range(105):
+        p = midi_dir / f"t_{i:03d}.mid"
+        p.write_bytes(midi_path.read_bytes())
+        ds_many.records.append(
+            DrumTrackRecord(
+                track_id=f"t_{i:03d}",
+                audio_path=wav_path,
+                label_path=p,
+                label_kind="midi",
+                split="train",
+                duration_sec=1.0,
+            )
+        )
+    loaded_many = ds_many.preload_hits(max_workers=4)
+    assert loaded_many == 105
+    assert len(ds_many._hits_cache) == 105

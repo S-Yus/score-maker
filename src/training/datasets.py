@@ -6,6 +6,7 @@ import csv
 import json
 import random
 import re
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -522,6 +523,36 @@ class DrumTrainingDataset(Dataset[dict[str, Any]]):
                     self.index.append((rec_idx, start_sec))
 
         self._hits_cache: dict[Path, list[ParsedDrumHit]] = {}
+
+    def preload_hits(self, max_workers: int = 16) -> int:
+        """Parse all unique MIDI label files into `_hits_cache` before DataLoader forks.
+
+        Uses `ProcessPoolExecutor` when there are >= 100 unique MIDI files so
+        forked DataLoader workers share the populated cache via OS copy-on-write.
+        """
+        unique_midis = list(
+            dict.fromkeys(
+                rec.label_path
+                for rec in self.records
+                if rec.label_kind == "midi" and rec.label_path not in self._hits_cache
+            )
+        )
+        if not unique_midis:
+            return 0
+
+        if len(unique_midis) >= 100 and max_workers > 1:
+            workers = min(max_workers, len(unique_midis))
+            with ProcessPoolExecutor(max_workers=workers) as executor:
+                for path, hits in zip(
+                    unique_midis,
+                    executor.map(parse_drum_midi, unique_midis, chunksize=32),
+                ):
+                    self._hits_cache[path] = hits
+        else:
+            for path in unique_midis:
+                self._hits_cache[path] = parse_drum_midi(path)
+
+        return len(unique_midis)
 
     def __len__(self) -> int:
         return len(self.index)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import librosa
 import numpy as np
 import pytest
 import torch
@@ -43,6 +44,32 @@ def test_compute_log_mel_shape_dtype_and_silence() -> None:
     assert mel_silent.shape[1] == cfg["n_mels"]
     assert np.all(np.isfinite(mel_silent))
     assert float(np.max(np.abs(mel_silent))) < 1e-3
+
+
+def test_compute_log_mel_matches_librosa_within_1e4() -> None:
+    cfg = _train_cfg()
+    rng = np.random.default_rng(123)
+    audio = rng.normal(0.0, 0.25, size=cfg["sample_rate"] * 3).astype(np.float32)
+
+    fast_mel = compute_log_mel(audio, cfg)
+
+    ref_pow = librosa.feature.melspectrogram(
+        y=audio,
+        sr=int(cfg["sample_rate"]),
+        n_fft=int(cfg["n_fft"]),
+        hop_length=int(cfg["hop_length"]),
+        n_mels=int(cfg["n_mels"]),
+        fmin=float(cfg["fmin"]),
+        fmax=min(float(cfg["fmax"]), float(cfg["sample_rate"]) / 2.0),
+        power=2.0,
+    )
+    ref_log = np.log(np.maximum(ref_pow, 1e-6)).astype(np.float32)
+    ref_norm = ((ref_log - float(np.mean(ref_log))) / max(float(np.std(ref_log)), 1e-4)).T.astype(
+        np.float32
+    )
+
+    assert fast_mel.shape == ref_norm.shape
+    assert float(np.max(np.abs(fast_mel - ref_norm))) < 1e-4
 
 
 @pytest.mark.parametrize("preset", list(PRESETS.keys()))

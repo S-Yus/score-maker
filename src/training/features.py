@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 from typing import Any
 
 import librosa
 import numpy as np
 import soundfile as sf
+import torch
 
 
 def _extract_training_cfg(train_cfg: dict[str, Any] | None) -> dict[str, Any]:
@@ -17,6 +19,29 @@ def _extract_training_cfg(train_cfg: dict[str, Any] | None) -> dict[str, Any]:
     if isinstance(nested, dict):
         return nested
     return train_cfg
+
+
+@functools.lru_cache(maxsize=16)
+def _get_mel_basis(
+    sample_rate: int,
+    n_fft: int,
+    n_mels: int,
+    fmin: float,
+    fmax: float,
+) -> torch.Tensor:
+    basis = librosa.filters.mel(
+        sr=sample_rate,
+        n_fft=n_fft,
+        n_mels=n_mels,
+        fmin=fmin,
+        fmax=fmax,
+    ).astype(np.float32, copy=False)
+    return torch.from_numpy(np.ascontiguousarray(basis))
+
+
+@functools.lru_cache(maxsize=16)
+def _get_hann_window(n_fft: int) -> torch.Tensor:
+    return torch.hann_window(n_fft, periodic=True, dtype=torch.float32)
 
 
 def load_audio_mono(audio_path: Path | str, target_sr: int = 44100) -> tuple[np.ndarray, int]:
@@ -30,7 +55,6 @@ def load_audio_mono(audio_path: Path | str, target_sr: int = 44100) -> tuple[np.
     try:
         data, sr = sf.read(str(path), dtype="float32", always_2d=False)
     except Exception:
-        # Fallback to librosa / torchaudio for codecs not handled by libsndfile
         data, sr = librosa.load(str(path), sr=None, mono=False)
 
     if data is None or data.size == 0:
@@ -57,6 +81,8 @@ def load_audio_mono(audio_path: Path | str, target_sr: int = 44100) -> tuple[np.
 def compute_log_mel(audio_mono: np.ndarray, train_cfg: dict[str, Any]) -> np.ndarray:
     """Compute normalized `(T, n_mels)` float32 log-mel spectrogram.
 
+    Uses cached mel filterbanks + Hann window with `torch.stft` matching
+    `librosa.feature.melspectrogram(..., power=2.0)` within `< 1e-4`.
     Reads `sample_rate`, `n_mels`, `n_fft`, `hop_length`, `fmin`, `fmax` from
     `train_cfg` (or `train_cfg["training"]` if a full config dict is passed).
     """
@@ -66,8 +92,7 @@ def compute_log_mel(audio_mono: np.ndarray, train_cfg: dict[str, Any]) -> np.nda
     n_fft = int(cfg.get("n_fft", 2048))
     hop_length = int(cfg.get("hop_length", 441))
     fmin = float(cfg.get("fmin", 20.0))
-    fmax = float(cfg.get("fmax", 16000.0))
-    fmax = min(fmax, float(sample_rate) / 2.0)
+    fmax = min(float(cfg.get("fmax", 16000.0)), float(sample_rate) / 2.0)
 
     y = np.asarray(audio_mono, dtype=np.float32)
     if y.ndim > 1:
@@ -84,22 +109,28 @@ def compute_log_mel(audio_mono: np.ndarray, train_cfg: dict[str, Any]) -> np.nda
     if y.size < n_fft:
         y = np.pad(y, (0, n_fft - y.size), mode="constant")
 
-    mel = librosa.feature.melspectrogram(
-        y=y,
-        sr=sample_rate,
+    mel_basis = _get_mel_basis(sample_rate, n_fft, n_mels, fmin, fmax)
+    window = _get_hann_window(n_fft)
+
+    y_t = torch.from_numpy(np.ascontiguousarray(y, dtype=np.float32))
+    stft = torch.stft(
+        y_t,
         n_fft=n_fft,
         hop_length=hop_length,
-        n_mels=n_mels,
-        fmin=fmin,
-        fmax=fmax,
-        power=2.0,
+        win_length=n_fft,
+        window=window,
+        center=True,
+        pad_mode="constant",
+        return_complex=True,
     )
-    log_mel = np.log(np.maximum(mel, 1e-6)).astype(np.float32)  # (n_mels, T)
+    mag_sq = stft.real.square() + stft.imag.square()
+    mel = mel_basis @ mag_sq  # (n_mels, T)
+    log_mel = torch.log(torch.clamp(mel, min=1e-6))
 
     # Per-sample global standardization makes training & inference gain-invariant
-    # while keeping silent clips near zero.
-    mean = float(np.mean(log_mel))
-    std = float(np.std(log_mel))
-    norm_mel = (log_mel - mean) / max(std, 1e-4)
+    # while keeping silent clips near zero (use float64 reduction to avoid drift).
+    mean = float(log_mel.mean(dtype=torch.float64).item())
+    std = max(float(log_mel.to(torch.float64).std(unbiased=False).item()), 1e-4)
+    norm_mel = ((log_mel - mean) / std).transpose(0, 1).contiguous()
 
-    return norm_mel.T.astype(np.float32, copy=False)  # (T, n_mels)
+    return norm_mel.numpy().astype(np.float32, copy=False)  # (T, n_mels)

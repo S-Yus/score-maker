@@ -8,6 +8,10 @@ from typing import Any
 from contracts.models import AppError, DrumEventList, ErrorCode
 from contracts.pipeline import PipelineError, ProgressCallback
 from src.transcriber.adtof_backend import is_adtof_available, transcribe_with_adtof
+from src.transcriber.conformer_backend import (
+    get_conformer_checkpoint_path,
+    transcribe_with_conformer,
+)
 from src.transcriber.hybrid_dsp_backend import transcribe_with_hybrid_dsp
 from src.transcriber.logging_utils import get_logger
 from src.transcriber.postprocess import postprocess_events
@@ -48,26 +52,36 @@ def transcribe_drums(
     )
 
     try:
-        y, sr = load_mono_audio(wav_path, target_sr=DEFAULT_SAMPLE_RATE)
-        duration_sec = round(float(y.size) / float(sr), 6)
-
         _emit_progress(progress_cb, 25, f"Running transcription model ({requested_model})")
 
+        ckpt_path = get_conformer_checkpoint_path(config)
         if requested_model == "auto":
-            if is_adtof_available():
+            if ckpt_path.exists() and ckpt_path.is_file():
+                raw_events, model_name, duration_sec = transcribe_with_conformer(wav_path, config)
+            elif is_adtof_available():
+                y, sr = load_mono_audio(wav_path, target_sr=DEFAULT_SAMPLE_RATE)
+                duration_sec = round(float(y.size) / float(sr), 6)
                 raw_events, model_name = transcribe_with_adtof(wav_path, y, sr, config)
             else:
+                y, sr = load_mono_audio(wav_path, target_sr=DEFAULT_SAMPLE_RATE)
+                duration_sec = round(float(y.size) / float(sr), 6)
                 raw_events, model_name = transcribe_with_hybrid_dsp(y, sr, config)
+        elif requested_model == "conformer_10class":
+            raw_events, model_name, duration_sec = transcribe_with_conformer(wav_path, config)
         elif requested_model == "adtof":
+            y, sr = load_mono_audio(wav_path, target_sr=DEFAULT_SAMPLE_RATE)
+            duration_sec = round(float(y.size) / float(sr), 6)
             raw_events, model_name = transcribe_with_adtof(wav_path, y, sr, config)
         elif requested_model == "hybrid_dsp":
+            y, sr = load_mono_audio(wav_path, target_sr=DEFAULT_SAMPLE_RATE)
+            duration_sec = round(float(y.size) / float(sr), 6)
             raw_events, model_name = transcribe_with_hybrid_dsp(y, sr, config)
         elif requested_model == "omnizart":
             raise PipelineError(
                 AppError(
                     code=ErrorCode.TRANSCRIPTION_FAILED,
                     message="Omnizart backend is not supported on Python 3.11 (legacy madmom/TF dependency).",
-                    hint="Use transcription.model: 'auto' or 'adtof' or 'hybrid_dsp'.",
+                    hint="Use transcription.model: 'auto', 'conformer_10class', 'adtof', or 'hybrid_dsp'.",
                 )
             )
         else:
@@ -75,7 +89,7 @@ def transcribe_drums(
                 AppError(
                     code=ErrorCode.TRANSCRIPTION_FAILED,
                     message=f"Unknown transcription model: '{requested_model}'",
-                    hint="Valid options are 'auto', 'adtof', or 'hybrid_dsp'.",
+                    hint="Valid options are 'auto', 'conformer_10class', 'adtof', or 'hybrid_dsp'.",
                 )
             )
 

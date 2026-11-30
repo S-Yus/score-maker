@@ -24,6 +24,7 @@ from eval.run_eval import (
     evaluate_quantized_score,
     format_markdown_report,
     is_bpm_accurate,
+    load_ground_truth_from_midi,
     run_evaluation,
 )
 
@@ -173,3 +174,100 @@ def test_run_evaluation_dry_run(tmp_path: Path) -> None:
     text = out_md.read_text(encoding="utf-8")
     assert "Drum Score Maker" in text
     assert "100.0%" in text
+
+
+def _write_test_midi(midi_path: Path, bpm: float = 100.0, num: int = 3, den: int = 4) -> None:
+    mid = mido.MidiFile(ticks_per_beat=480)
+    track = mido.MidiTrack()
+    mid.tracks.append(track)
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+    track.append(mido.MetaMessage("time_signature", numerator=num, denominator=den, time=0))
+    # Add GM drum aliases at 0, 1, 2 beats
+    notes = [
+        (0, 35, 110),    # acoustic bass drum -> kick
+        (0, 55, 100),    # splash -> crash
+        (480, 37, 95),   # side stick -> snare
+        (480, 42, 80),   # closed hihat
+        (960, 43, 100),  # high floor tom -> tom_floor
+        (960, 59, 90),   # ride cymbal 2 -> ride
+    ]
+    events = []
+    for tick, note, vel in notes:
+        events.append((tick, mido.Message("note_on", channel=9, note=note, velocity=vel, time=0)))
+        events.append((tick + 60, mido.Message("note_off", channel=9, note=note, velocity=0, time=0)))
+    events.sort(key=lambda pair: pair[0])
+    prev = 0
+    for tick, msg in events:
+        track.append(msg.copy(time=tick - prev))
+        prev = tick
+    mid.save(str(midi_path))
+
+
+def test_load_ground_truth_from_midi(tmp_path: Path) -> None:
+    midi_path = tmp_path / "custom.mid"
+    _write_test_midi(midi_path, bpm=100.0, num=3, den=4)
+
+    events, grid = load_ground_truth_from_midi(midi_path)
+    assert abs(grid.bpm - 100.0) < 0.1
+    assert grid.time_signature == TimeSignature.THREE_FOUR
+    assert len(grid.beats_sec) >= 2
+    assert len(grid.downbeats_sec) >= 1
+
+    instruments = {e.instrument for e in events.events}
+    assert instruments == {
+        DrumInstrument.KICK,
+        DrumInstrument.CRASH,
+        DrumInstrument.SNARE,
+        DrumInstrument.HIHAT_CLOSED,
+        DrumInstrument.TOM_FLOOR,
+        DrumInstrument.RIDE,
+    }
+
+
+def test_run_evaluation_custom_manifest_with_midi(tmp_path: Path) -> None:
+    import numpy as np
+
+    sub = tmp_path / "real_eval"
+    audio_dir = sub / "audio"
+    midi_dir = sub / "midi"
+    audio_dir.mkdir(parents=True)
+    midi_dir.mkdir(parents=True)
+
+    wav_path = audio_dir / "song1.wav"
+    sf.write(wav_path, np.zeros((44100 * 3, 2), dtype=np.float32), 44100)
+    midi_path = midi_dir / "song1.mid"
+    _write_test_midi(midi_path, bpm=120.0, num=4, den=4)
+
+    manifest_path = sub / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "tracks": [
+                    {
+                        "track_id": "real_song_1",
+                        "audio_path": "audio/song1.wav",
+                        "midi_path": "midi/song1.mid",
+                        "category": "rock",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_md = tmp_path / "real_eval.md"
+    results = run_evaluation(
+        manifest_path=manifest_path,
+        output_path=out_md,
+        model_override="conformer_10class",
+        dry_run=True,
+    )
+    assert len(results) == 1
+    assert results[0].error is None
+    assert results[0].track_id == "real_song_1"
+    assert results[0].category == "rock"
+    assert abs(results[0].duration_sec - 3.0) < 0.05
+    assert results[0].overall_f1 == 1.0
+    report = out_md.read_text(encoding="utf-8")
+    assert "model=conformer_10class" in report
+    assert "real_song_1" in report

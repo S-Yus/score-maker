@@ -109,7 +109,7 @@ make dev-worker
 make dev-frontend
 ```
 
-### Testing & Evaluation
+### Testing, Evaluation & Training
 
 ```bash
 # Run all Python unit tests (src/*/tests) and frontend unit tests
@@ -118,8 +118,15 @@ make test
 # Run transcription & engraving evaluation harness against eval/data/
 make eval
 
+# Run evaluation against real-song / custom MIDI manifest (data/real_eval/manifest.json)
+make eval-real
+
 # Run Playwright E2E tests
 make e2e
+
+# Prepare training stems & run a 2-epoch tiny Conformer smoke train
+make prepare-stems
+make train-smoke
 ```
 
 ---

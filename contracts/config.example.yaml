@@ -27,8 +27,9 @@ beat_tracking:
   allow_tempo_curve: true
 
 transcription:
-  model: "auto"                      # auto | adtof | omnizart | hybrid_dsp
+  model: "auto"                      # auto | conformer_10class | adtof | omnizart | hybrid_dsp
   device: "auto"
+  conformer_checkpoint: "./data/checkpoints/conformer_10class.pt"
   onset_dedup_window_ms: 35.0
   crash_kick_coincidence_window_ms: 45.0
   ghost_note_velocity_max: 45
@@ -79,3 +80,22 @@ queue:
 
 storage:
   jobs_dir: "./data/jobs"
+
+training:
+  sample_rate: 44100
+  n_mels: 128
+  n_fft: 2048
+  hop_length: 441                    # 100 fps (10ms resolution)
+  fmin: 20.0
+  fmax: 16000.0
+  chunk_sec: 8.0
+  preset: "base"                     # tiny | base | large
+  batch_size: 8
+  learning_rate: 0.0003
+  epochs: 30
+  onset_label_radius_frames: 2
+  pos_weight: 8.0
+  velocity_loss_weight: 0.5
+  datasets_dir: "./data/datasets"
+  separated_cache_dir: "./data/separated_cache"
+  checkpoints_dir: "./data/checkpoints"

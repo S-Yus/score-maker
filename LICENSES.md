@@ -6,12 +6,13 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Stage A: Source Separation** | `demucs` (`htdemucs`) | MIT | **Yes** | Permissive; bundled `libsndfile` is LGPL-2.1 (dynamic). |
 | **Stage B: Beat Tracking** | `beat_this` (`1.1.0`) / `librosa` | MIT / ISC | **Yes** | Permissive. |
-| **Stage C: Drum Transcription** | `adtof-pytorch` (`Frame_RNN`) | **CC BY-NC-SA 4.0** (weights) | **No (Non-Commercial)** | Upstream `MZehren/ADTOF` weights are CC BY-NC-SA 4.0. For commercial use, switch `transcription.model: "hybrid_dsp"` (BSD/ISC/MIT, **Yes**) or train custom weights on permissive data. |
+| **Stage C: Drum Transcription** | `adtof-pytorch` (`Frame_RNN`) / `conformer_10class` | **CC BY-NC-SA 4.0** (ADTOF) / **Permissive** (Conformer) | **No (ADTOF)** / **Yes (Conformer)** | Upstream `MZehren/ADTOF` weights are CC BY-NC-SA 4.0. Switching to self-trained `conformer_10class` (on E-GMD/Slakh2100 CC-BY 4.0) or `hybrid_dsp` enables commercial use. |
 | **Stage D: Score Engraving** | GNU LilyPond (`2.24.4`) + `mido` | GPL-3.0-or-later (CLI) / MIT | **Yes (with GPL-3.0 compliance)** | Invoked via subprocess CLI; distributing LilyPond binaries requires GPLv3 source/notice compliance. |
 | **Stage E: Backend API & Queue** | FastAPI, Uvicorn, Redis, RQ, Pydantic | MIT / BSD-3-Clause | **Yes** | Permissive. |
 | **Stage F: Frontend Web App** | Next.js, React, Tailwind CSS, `pdfjs-dist` | MIT / Apache-2.0 | **Yes** | Permissive. |
 | **Stage G: Evaluation & E2E** | `mir_eval`, `mido`, `playwright`, `pytest` | MIT / Apache-2.0 / BSD-3-Clause | **Yes** | Permissive (dev/test only). |
 | **Stage H: Infrastructure** | Docker base images (`python:3.11-slim`, `node:22-alpine`, `redis:7-alpine`) | Various OSS (MIT/Apache/GPL/Debian) | **Yes** | Standard container distribution obligations apply. |
+| **Phase 2: Training Pipeline** | PyTorch, `librosa`, `mido`, `pretty_midi` + E-GMD / Slakh2100 | BSD-3-Clause / MIT / ISC + **CC-BY 4.0** | **Yes** | Both E-GMD and Slakh2100 are CC-BY 4.0 (commercial use permitted with attribution). |
 
 ---
 # Stage A (`separator`) — Libraries & Model Licenses
@@ -196,3 +197,37 @@ This document lists the container base images, system packages, and infrastructu
 | `docker/dockerfile:1` | Apache-2.0 | BuildKit Dockerfile frontend syntax. |
 | Docker Compose (`docker-compose.yml`, `infra/docker-compose.gpu.yml`) | Apache-2.0 (Compose Spec / CLI) | Service orchestration configuration. |
 | GNU Make (`Makefile`) | GPL-3.0-or-later (tool itself) | Developer task runner; `Makefile` itself is project-owned. |
+
+---
+
+# Licenses — Phase 2 Training Pipeline (`src/training`)
+
+This document tracks all Python libraries, source datasets, and trained model artifacts used or produced by `src/training/`.
+
+## Python Libraries
+
+| Package | Version (`.venv`) | License | Commercial Use | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `torch` | 2.15.0+cpu | BSD-3-Clause | Yes (Permissive) | Neural network training, CUDA AMP, checkpointing |
+| `torchaudio` | 2.11.1+cpu | BSD-2-Clause | Yes (Permissive) | Audio utilities / Demucs dependency |
+| `librosa` | 0.11.0 | ISC | Yes (Permissive) | Mel spectrogram computation and resampling |
+| `soundfile` | 0.14.0 | BSD-3-Clause | Yes (Permissive) | Audio I/O (wraps dynamically linked `libsndfile`, LGPL-2.1) |
+| `mido` | 1.3.3 | MIT | Yes (Permissive) | Standard MIDI file parsing |
+| `numpy` | 2.4.6 | BSD-3-Clause | Yes (Permissive) | Feature arrays, target tensors, `.npz` caching |
+| `scipy` | 1.17.1 | BSD-3-Clause | Yes (Permissive) | Signal/numerical utilities |
+| `pyyaml` | 6.0.4 | MIT | Yes (Permissive) | Reading `config/default.yaml` and Slakh `metadata.yaml` |
+| `requests` | 2.34.2 | Apache-2.0 | Yes (Permissive) | Dataset downloader with resume support |
+| `tqdm` | 4.70.1 | MPL-2.0 / MIT | Yes | Progress bars during dataset download |
+| `demucs` (`src.separator`) | 4.1.0 | MIT | Yes (Permissive) | `htdemucs` stem separation for artifact-aware caching |
+
+## Supported Training Datasets
+
+| Dataset | Upstream Source | License | Commercial Use | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **E-GMD v1.0.0** | Magenta / Google (`magentadata`) | **CC BY 4.0** | Yes (with attribution) | Expanded Groove MIDI Dataset (~444 hours of electronic kit audio + MIDI). |
+| **Slakh2100 FLAC Redux** | Ethereal / Zenodo (`4599666`) | **CC BY 4.0** | Yes (with attribution) | Multi-track synthesized mixes + clean stems + MIDI. |
+| **Synthetic Eval (`eval/data/`)** | In-project generator (`eval/`) | Project license | Yes | Used for local CPU smoke training and automated tests. |
+
+## Produced Model Weights
+
+- **`DrumConformerNet` (`conformer_10class.pt`)**: Original architecture written in `src/training/model.py` using only permissively licensed PyTorch primitives (`BSD-3-Clause`). When trained on E-GMD (`CC BY 4.0`), Slakh2100 (`CC BY 4.0`), and/or custom user recordings, the resulting weights avoid ADTOF's `CC BY-NC-SA 4.0` non-commercial restriction (subject to dataset attribution requirements).

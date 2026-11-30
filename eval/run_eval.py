@@ -23,6 +23,8 @@ from typing import Any
 
 import mir_eval
 import numpy as np
+import pretty_midi
+import soundfile as sf
 import yaml
 
 from contracts.models import (
@@ -38,11 +40,51 @@ from contracts.models import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET_DIR = Path(__file__).resolve().parent / "data"
+DEFAULT_MANIFEST_PATH = DEFAULT_DATASET_DIR / "manifest.json"
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parent / "results" / "latest_eval.md"
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "default.yaml"
+NOTATION_MAP_PATH = REPO_ROOT / "contracts" / "drum_notation_map.json"
 
 ONSET_TOLERANCE_SEC = 0.050
 BPM_TOLERANCE_RATIO = 0.02
+
+# Standard GM percussion aliases supplementing contracts/drum_notation_map.json
+GM_DRUM_ALIASES: dict[int, DrumInstrument] = {
+    35: DrumInstrument.KICK,
+    36: DrumInstrument.KICK,
+    37: DrumInstrument.SNARE,
+    38: DrumInstrument.SNARE,
+    40: DrumInstrument.SNARE,
+    41: DrumInstrument.TOM_FLOOR,
+    42: DrumInstrument.HIHAT_CLOSED,
+    43: DrumInstrument.TOM_FLOOR,
+    44: DrumInstrument.HIHAT_PEDAL,
+    45: DrumInstrument.TOM_LOW,
+    46: DrumInstrument.HIHAT_OPEN,
+    47: DrumInstrument.TOM_LOW,
+    48: DrumInstrument.TOM_HIGH,
+    49: DrumInstrument.CRASH,
+    50: DrumInstrument.TOM_HIGH,
+    51: DrumInstrument.RIDE,
+    52: DrumInstrument.CRASH,
+    53: DrumInstrument.RIDE,
+    55: DrumInstrument.CRASH,
+    57: DrumInstrument.CRASH,
+    59: DrumInstrument.RIDE,
+}
+
+
+def _load_gm_note_to_instrument() -> dict[int, DrumInstrument]:
+    """Build GM MIDI pitch -> DrumInstrument map from drum_notation_map.json + GM aliases."""
+    mapping = dict(GM_DRUM_ALIASES)
+    if NOTATION_MAP_PATH.exists():
+        data = json.loads(NOTATION_MAP_PATH.read_text(encoding="utf-8"))
+        for key, info in data.get("instruments", {}).items():
+            mapping[int(info["gm_midi_note"])] = DrumInstrument(key)
+    return mapping
+
+
+GM_NOTE_TO_INSTRUMENT = _load_gm_note_to_instrument()
 
 INSTRUMENT_GROUPS: dict[str, set[DrumInstrument]] = {
     "kick": {DrumInstrument.KICK},
@@ -240,6 +282,104 @@ def _load_pipeline_stages() -> dict[str, Any]:
     return stages
 
 
+def _resolve_path(base_dir: Path, raw_path: str) -> Path:
+    """Resolve `raw_path` relative to `base_dir` unless already absolute."""
+    p = Path(raw_path)
+    return p if p.is_absolute() else (base_dir / p)
+
+
+def _midi_time_signature(pm: pretty_midi.PrettyMIDI) -> TimeSignature:
+    """Map the initial MIDI time signature to contracts.models.TimeSignature."""
+    if pm.time_signature_changes:
+        ts = pm.time_signature_changes[0]
+        if (ts.numerator, ts.denominator) == (3, 4):
+            return TimeSignature.THREE_FOUR
+        if (ts.numerator, ts.denominator) == (6, 8):
+            return TimeSignature.SIX_EIGHT
+    return TimeSignature.FOUR_FOUR
+
+
+def load_ground_truth_from_midi(
+    midi_path: Path,
+    duration_sec: float | None = None,
+) -> tuple[DrumEventList, BeatGrid]:
+    """Parse GM drum notes and beat grid from a `.mid` file."""
+    pm = pretty_midi.PrettyMIDI(str(midi_path))
+
+    drum_instruments = [inst for inst in pm.instruments if inst.is_drum]
+    if not drum_instruments and pm.instruments:
+        # Fallback if a single-track drum MIDI wasn't flagged as channel 9
+        drum_instruments = pm.instruments
+
+    events: list[DrumEvent] = []
+    for inst in drum_instruments:
+        for note in inst.notes:
+            if note.velocity <= 0:
+                continue
+            mapped = GM_NOTE_TO_INSTRUMENT.get(int(note.pitch))
+            if mapped is None:
+                continue
+            events.append(
+                DrumEvent(
+                    time_sec=round(float(note.start), 6),
+                    instrument=mapped,
+                    velocity=max(1, min(127, int(note.velocity))),
+                    confidence=1.0,
+                )
+            )
+    events.sort(key=lambda e: e.time_sec)
+
+    _, tempi = pm.get_tempo_changes()
+    bpm = float(tempi[0]) if len(tempi) > 0 else 120.0
+    bpm = max(20.1, min(300.0, bpm))
+
+    time_sig = _midi_time_signature(pm)
+    beats_sec = [round(float(b), 6) for b in pm.get_beats()]
+    downbeats_sec = [round(float(d), 6) for d in pm.get_downbeats()]
+
+    total_dur = float(duration_sec) if duration_sec is not None else float(pm.get_end_time())
+    if events:
+        total_dur = max(total_dur, events[-1].time_sec + 0.1)
+
+    event_list = DrumEventList(
+        model_name="midi_ground_truth",
+        duration_sec=max(0.0, total_dur),
+        events=events,
+    )
+    beat_grid = BeatGrid(
+        bpm=round(bpm, 3),
+        time_signature=time_sig,
+        downbeats_sec=downbeats_sec,
+        beats_sec=beats_sec,
+        tracker_name="midi_ground_truth",
+    )
+    return event_list, beat_grid
+
+
+def _load_entry_ground_truth(entry: dict[str, Any], base_dir: Path, duration_sec: float | None) -> tuple[DrumEventList, BeatGrid]:
+    """Load ground-truth DrumEventList and BeatGrid from JSONs or `.mid`."""
+    if "events_json" in entry and "beat_grid_json" in entry:
+        gt_events = DrumEventList.model_validate_json(
+            _resolve_path(base_dir, str(entry["events_json"])).read_text(encoding="utf-8")
+        )
+        gt_grid = BeatGrid.model_validate_json(
+            _resolve_path(base_dir, str(entry["beat_grid_json"])).read_text(encoding="utf-8")
+        )
+        return gt_events, gt_grid
+
+    midi_key = "midi_path" if "midi_path" in entry else ("midi" if "midi" in entry else None)
+    if midi_key is not None:
+        return load_ground_truth_from_midi(
+            _resolve_path(base_dir, str(entry[midi_key])),
+            duration_sec=duration_sec,
+        )
+
+    raise KeyError(
+        f"Manifest entry {entry.get('track_id', '<unknown>')} must provide either "
+        "('events_json', 'beat_grid_json') or 'midi_path'."
+    )
+
+
 def evaluate_track(
     entry: dict[str, Any],
     dataset_dir: Path,
@@ -249,10 +389,18 @@ def evaluate_track(
     dry_run: bool = False,
 ) -> TrackEvalResult:
     """Run pipeline stages (or dry-run) on a single dataset track and compute metrics."""
-    track_id = str(entry["track_id"])
-    gt_events = DrumEventList.model_validate_json((dataset_dir / entry["events_json"]).read_text(encoding="utf-8"))
-    gt_grid = BeatGrid.model_validate_json((dataset_dir / entry["beat_grid_json"]).read_text(encoding="utf-8"))
-    duration_sec = float(entry["duration_sec"])
+    raw_audio = entry.get("audio_path") or entry.get("mix_wav") or entry.get("drums_wav")
+    track_id = str(entry.get("track_id") or (Path(str(raw_audio)).stem if raw_audio else "track"))
+    category = str(entry.get("category", "real"))
+
+    duration_override: float | None = float(entry["duration_sec"]) if "duration_sec" in entry else None
+    if duration_override is None and raw_audio is not None:
+        audio_p = _resolve_path(dataset_dir, str(raw_audio))
+        if audio_p.exists():
+            duration_override = float(sf.info(str(audio_p)).duration)
+
+    gt_events, gt_grid = _load_entry_ground_truth(entry, dataset_dir, duration_override)
+    duration_sec = duration_override if duration_override is not None else gt_events.duration_sec
 
     t0 = time.perf_counter()
     if dry_run:
@@ -264,7 +412,7 @@ def evaluate_track(
         q_acc, bar_errs = evaluate_quantized_score(est_score, gt_events, gt_grid)
         return TrackEvalResult(
             track_id=track_id,
-            category=str(entry["category"]),
+            category=category,
             duration_sec=duration_sec,
             gt_bpm=gt_grid.bpm,
             est_bpm=est_grid.bpm,
@@ -280,8 +428,16 @@ def evaluate_track(
     try:
         with tempfile.TemporaryDirectory(prefix=f"eval_{track_id}_") as tmp_str:
             tmp = Path(tmp_str)
-            drums_wav = dataset_dir / entry["drums_wav"]
-            mix_wav = dataset_dir / entry["mix_wav"]
+            if "audio_path" in entry:
+                mix_wav = _resolve_path(dataset_dir, str(entry["audio_path"]))
+                drums_wav = (
+                    _resolve_path(dataset_dir, str(entry["drums_wav"]))
+                    if "drums_wav" in entry
+                    else mix_wav
+                )
+            else:
+                drums_wav = _resolve_path(dataset_dir, str(entry["drums_wav"]))
+                mix_wav = _resolve_path(dataset_dir, str(entry["mix_wav"]))
 
             # Stage A: Separation
             if not skip_separation and stages.get("separate_drums") is not None:
@@ -323,7 +479,7 @@ def evaluate_track(
         group_f1, overall_f1 = compute_onset_f1_by_group(gt_events, est_events)
         return TrackEvalResult(
             track_id=track_id,
-            category=str(entry["category"]),
+            category=category,
             duration_sec=duration_sec,
             gt_bpm=gt_grid.bpm,
             est_bpm=est_grid.bpm,
@@ -339,7 +495,7 @@ def evaluate_track(
         elapsed = time.perf_counter() - t0
         return TrackEvalResult(
             track_id=track_id,
-            category=str(entry["category"]),
+            category=category,
             duration_sec=duration_sec,
             gt_bpm=gt_grid.bpm,
             est_bpm=None,
@@ -456,24 +612,37 @@ def run_evaluation(
     skip_separation: bool = False,
     max_tracks: int | None = None,
     dry_run: bool = False,
+    manifest_path: Path | None = None,
+    model_override: str | None = None,
 ) -> list[TrackEvalResult]:
-    """Execute evaluation across the synthetic dataset and write Markdown report."""
-    manifest_path = dataset_dir / "manifest.json"
-    if not manifest_path.exists():
-        from eval.generate_dataset import generate_dataset
-        generate_dataset(dataset_dir)
+    """Execute evaluation across a manifest dataset and write Markdown report."""
+    if manifest_path is not None:
+        resolved_manifest = manifest_path
+        if not resolved_manifest.exists():
+            raise FileNotFoundError(f"Manifest file not found: {resolved_manifest}")
+        base_dir = resolved_manifest.parent
+    else:
+        resolved_manifest = dataset_dir / "manifest.json"
+        base_dir = dataset_dir
+        if not resolved_manifest.exists():
+            from eval.generate_dataset import generate_dataset
+            generate_dataset(dataset_dir)
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    tracks = manifest["tracks"]
+    manifest = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+    tracks = manifest["tracks"] if isinstance(manifest, dict) else manifest
     if max_tracks is not None:
         tracks = tracks[:max_tracks]
 
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    if model_override is not None:
+        config.setdefault("transcription", {})["model"] = model_override
     stages = _load_pipeline_stages()
 
     mode_label = "dry-run (ground-truth)" if dry_run else ("drums-only" if skip_separation else "full-pipeline")
+    if model_override is not None:
+        mode_label = f"{mode_label}, model={model_override}"
     results = [
-        evaluate_track(entry, dataset_dir, config, stages, skip_separation=skip_separation, dry_run=dry_run)
+        evaluate_track(entry, base_dir, config, stages, skip_separation=skip_separation, dry_run=dry_run)
         for entry in tracks
     ]
 
@@ -487,6 +656,8 @@ def run_evaluation(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Drum Score Maker evaluation harness.")
     parser.add_argument("--dataset-dir", type=Path, default=DEFAULT_DATASET_DIR)
+    parser.add_argument("--manifest", type=Path, default=None, help="Path to manifest.json (defaults to <dataset-dir>/manifest.json).")
+    parser.add_argument("--model", type=str, default=None, help="Override config['transcription']['model'] (e.g. conformer_10class, adtof).")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--skip-separation", action="store_true", help="Evaluate on isolated _drums.wav directly.")
@@ -501,6 +672,8 @@ def main() -> None:
         skip_separation=args.skip_separation,
         max_tracks=args.max_tracks,
         dry_run=args.dry_run,
+        manifest_path=args.manifest,
+        model_override=args.model,
     )
 
 

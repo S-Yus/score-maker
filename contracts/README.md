@@ -17,6 +17,7 @@
 | `frontend/` | Worker F (`frontend`) | Next.js (App Router, TypeScript) UI + component/unit tests |
 | `eval/` | Worker G (`eval`) | Synthetic MIDI->WAV dataset generator, `mir_eval` F1/BPM/quantize metrics, Playwright E2E |
 | `infra/` | Worker H (`infra`) | Dockerfiles, `docker-compose.yml`, `Makefile`, `README.md` |
+| `src/training/` | Worker I (`trainer`) | Phase 2 Artifact-Aware 10-class Conformer training pipeline, E-GMD/Slakh2100 loaders, stem caching |
 | `docs/licenses/` | Each worker writes `<worker>.md` | Library & model license notes (merged into `LICENSES.md` by Orchestrator) |
 
 ## 2. Logging Format
